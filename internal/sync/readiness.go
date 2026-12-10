@@ -20,6 +20,11 @@ const controllerReadinessWindow = 3 * time.Second
 // errors, never a rejected/malformed MSP reply or a compatibility decision.
 // Full controller and storage validation still runs once after this succeeds.
 func (o *Orchestrator) openReadyPort(portPath string, deadline time.Time) (goSerial.Port, string, error) {
+	if o.OnSerialTimeout != nil {
+		// Cover a blocked open as well as a probe/write on an open port.
+		guard := time.AfterFunc(time.Until(deadline), o.OnSerialTimeout)
+		defer guard.Stop()
+	}
 	openPort := o.OpenPort
 	if openPort == nil {
 		openPort = goSerial.Open

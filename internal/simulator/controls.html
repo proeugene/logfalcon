@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LogFalcon simulator</title>
+<link rel="icon" href="/favicon.svg">
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: dark; font: 15px/1.45 system-ui, sans-serif; color: #f5f6e8; background: #101a16 }
+body { margin: 0; height: 100vh; height: 100dvh; display: grid; grid-template-columns: minmax(275px, 21rem) 1fr }
+main { padding: 1.5rem; overflow: auto; border-right: 1px solid #42564b }
+h1 { font-size: 1.45rem; margin: 0 0 1.5rem; letter-spacing: -.04em }
+label, small { display: block; font-weight: 650; font-size: .8rem; color: #bfd0bd }
+select, button { display: block; width: 100%; min-height: 44px; padding: .6rem; border: 1px solid #536959; border-radius: 8px; font: inherit; cursor: pointer; margin-top: .5rem; background: #24362c }
+button { background: #d1ee95; color: #152316; font-weight: 650; margin-bottom: 1rem }
+:disabled { cursor: wait; opacity: .65 }
+a { color: #d1ee95; text-underline-offset: .2em }
+p, a, output { font-size: .9rem }
+p { color: #bfd0bd }
+output { display: block; margin: 1rem 0; padding: .85rem; border-radius: 8px; background: #24362c; overflow-wrap: anywhere }
+output[data-error], .caution { color: #ffb7aa }
+h2 { font-size: 1rem; margin: 1rem 0 .25rem }
+#analysis { margin-bottom: 1rem }
+#analysis p { margin: .35rem 0 }
+details { margin-top: .75rem; font-size: .88rem }
+summary { cursor: pointer; color: #d1ee95; padding: .25rem 0 }
+ol { padding-left: 1.3rem; font-size: .875rem }
+li { margin: .55rem 0 }
+iframe, main { min-width: 0; min-height: 0 }
+iframe { border: 0; width: 100%; height: 100%; background: #14221d }
+@media(max-width: 760px) {
+ body { grid-template-columns: 1fr; grid-template-rows: auto 1fr }
+ main { padding: .8rem 1rem; border-bottom: 1px solid #42564b; max-height: 50dvh }
+ h1 { font-size: 1.15rem; margin: 0 0 .5rem }
+ p, button, output { margin: .5rem 0 }
+ output { padding: .5rem }
+ small { font-size: .75rem }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>LogFalcon simulator</h1>
+<form id="controls">
+<label for="scenario">Controller scenario</label>
+<select id="scenario" aria-describedby="detail">{{range .}}<option value="{{.ID}}" data-detail="{{.Detail}}">{{.Label}}</option>{{end}}</select>
+<p id="detail"></p>
+<button id="run" disabled>Run scenario</button>
+</form>
+<output id="result" role="status">Connecting…</output>
+<section id="analysis" hidden aria-label="Latest simulation">
+<h2 id="finding"></h2>
+<p id="action"></p>
+<details><summary>Evidence and limits</summary><p id="evidence"></p><p id="uncertainty"></p></details>
+<section id="inspection" hidden>
+<h2>Recording inspection</h2>
+<ol id="candidates"></ol>
+<p>Sample times cover the first consecutive I frames only. A matching end marker cannot prove a complete flight.</p>
+</section>
+</section>
+<a href="/" target="_blank" rel="noopener">Open dashboard in a new tab ↗</a>
+<p>Synthetic recordings only. Settings, updates, editing and deletion are disabled. Temporary files are removed on normal exit.</p>
+</main>
+<iframe src="/" title="Live LogFalcon dashboard"></iframe>
+<script>
+const select = document.getElementById('scenario');
+const run = document.getElementById('run');
+const result = document.getElementById('result');
+const describe = () => { document.getElementById('detail').textContent = select.selectedOptions[0].dataset.detail; };
+select.addEventListener('change', describe);
+describe();
+let timer, sequence = 0;
+function show(text, error = false) {
+  if (text !== result.textContent) result.textContent = text;
+  result.toggleAttribute('data-error', error);
+}
+let displayed = 0;
+const analysis = document.getElementById('analysis');
+function present(state) {
+  const diagnosis = state.diagnosis;
+  analysis.hidden = state.running || !diagnosis;
+  if (analysis.hidden || displayed === state.sequence) return;
+  displayed = state.sequence;
+  for (const [id, text] of Object.entries({finding:diagnosis.summary, action:diagnosis.action,
+    evidence:diagnosis.evidence.join(' '), uncertainty:diagnosis.uncertainty})) {
+    document.getElementById(id).textContent = text;
+  }
+  const inspection = state.inspection;
+  document.getElementById('inspection').hidden = !inspection;
+  const list = document.getElementById('candidates');
+  list.replaceChildren();
+  if (!inspection) return;
+  for (const item of inspection.recordings) {
+    const row = document.createElement('li');
+    const found = item.evidence === 'end_marker_found';
+    const parts = [found ? 'End marker found.' : item.evidence === 'missing_end'
+      ? 'No end marker. The recording may be incomplete.' : 'Uncertain recording boundaries.'];
+    if (!found) row.className = 'caution';
+    if (item.duplicate_of) parts.push('Duplicate of recording ' + item.duplicate_of + ' in this copy.');
+    if (item.match_in_reference) parts.push('Matches recording ' + item.match_in_reference + ' in the previous inspected copy.');
+    if (item.initial_i_span) parts.push(item.initial_i_span.count + ' initial samples span ' + item.initial_i_span.elapsed_us + ' µs.');
+    row.textContent = parts.join(' ');
+    list.append(row);
+  }
+}
+async function refresh() {
+  const turn = ++sequence;
+  try {
+    const response = await fetch('/sim/state');
+    if (!response.ok) throw new Error();
+    const state = await response.json();
+    if (turn !== sequence) return;
+    run.disabled = select.disabled = state.running;
+    run.textContent = state.running ? 'Running…' : 'Run scenario';
+    present(state);
+    const option = Array.from(select.options).find(o => o.value === state.scenario);
+    if (state.running && option) { select.value = state.scenario; describe(); }
+    const label = option ? option.textContent + ' · ' : '';
+    const summary = state.running ? 'Running…' : state.state;
+    const bad = state.bad_replies ? ' · Rejected replies ' + state.bad_replies : '';
+    show(label + summary + bad, !state.running && state.state === 'error');
+  } catch {
+    if (turn !== sequence) return;
+    analysis.hidden = true;
+    run.disabled = true;
+    show('Simulator unavailable. Check the local process.', true);
+  }
+  timer = setTimeout(refresh, 650);
+}
+document.getElementById('controls').addEventListener('submit', async event => {
+  event.preventDefault();
+  clearTimeout(timer);
+  ++sequence;
+  analysis.hidden = true;
+  run.disabled = select.disabled = true;
+  try {
+    const response = await fetch('/sim/run', {method:'POST', headers:{'X-LogFalcon-Simulator':'run'}, body:select.value});
+    if (!response.ok) throw new Error(await response.text());
+    await refresh();
+  } catch (error) {
+    show(error.message, true);
+    timer = setTimeout(refresh, 2500);
+  }
+});
+refresh();
+</script>
+</body>
+</html>

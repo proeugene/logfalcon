@@ -59,12 +59,17 @@ jobs:
           if [[ "$FORCE_CLEAN" == true ]]; then args+=(--clean); fi
           bash pi-gen/build.sh "${args[@]}"
 
+      - name: Stage inspected image and provenance
+        env:
+          BUILT_IMAGE: ${{ steps.image.outputs.image_path }}
+        run: bash scripts/stage-image.sh "$BUILT_IMAGE" "$RUNNER_TEMP/image-artifact"
+
       - name: Upload artifact
         if: inputs.upload_artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: logfalcon-image
-          path: ${{ steps.image.outputs.image_path }}
+          path: ${{ runner.temp }}/image-artifact/
           if-no-files-found: error
           retention-days: 7
 

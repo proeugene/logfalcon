@@ -22,6 +22,10 @@ func TestReadCaptureCheckRequiresMatchingSavedCopy(t *testing.T) {
 		{"session", func(c *CaptureCheck) { c.SessionID = "fc_BTFL_uid-aabbccdd/other" }},
 		{"size", func(c *CaptureCheck) { c.Bytes++ }},
 		{"hash", func(c *CaptureCheck) { c.SHA256 = captureDigest("other dump") }},
+		{"unexpected reference digest", func(c *CaptureCheck) { c.Comparison.ReferenceSHA256 = c.SHA256 }},
+		{"contradictory reference digest", func(c *CaptureCheck) {
+			c.Comparison = CaptureComparison{Outcome: CaptureIdentical, ReferenceSessionID: "fc_BTFL_uid-" + captureUID[:8] + "/old", ReferenceBytes: c.Bytes, ReferenceSHA256: captureDigest("something else")}
+		}},
 		{"unexpected headers", func(c *CaptureCheck) { c.Recordings = []RecordingHeader{{Offset: 1}} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

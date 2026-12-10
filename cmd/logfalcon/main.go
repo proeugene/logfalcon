@@ -38,6 +38,7 @@ func main() {
 		ledStatus        bool
 		applyBoot        bool
 		checkUpgrade     bool
+		bootstrapUpgrade bool
 		updateWorker     bool
 	)
 
@@ -51,7 +52,15 @@ func main() {
 	flag.BoolVar(&applyBoot, "apply-boot-config", false, "Recover settings and apply boot configuration")
 	flag.BoolVar(&updateWorker, "update-worker", false, "Run privileged signed update activation and recovery")
 	flag.BoolVar(&checkUpgrade, "check-upgrade-config", false, "Validate existing configuration before bootstrap; no changes")
+	flag.BoolVar(&bootstrapUpgrade, "bootstrap-upgrade", false, "Run the bootstrap installer under the appliance locks")
 	flag.Parse()
+	if bootstrapUpgrade {
+		if err := runBootstrapUpgrade(configPath, flag.Args()); err != nil {
+			slog.Error("bootstrap upgrade failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if checkUpgrade {
 		app := configPath
 		if app == "" {
@@ -115,13 +124,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Only a serial invocation can supersede an earlier collection. Snapshot
+	// before loading TOML so a slow rejection cannot hide a later completion.
+	var rejectConfig func()
+	if serialPort != "" && !webMode && !ledStatus && diagnosticAction == "" {
+		rejectConfig = lfsync.ConfigRejectionHandler(startupStatusPath())
+	}
 	cfg, err := config.Load(configPath)
+	// Record rejected configuration in the same structured journal as transfer outcomes.
+	diagnostics.ConfigureLogging(cfg != nil && cfg.DebugLogging, Version, BuildCommit)
 	if diagnosticAction != "" {
 		if diagnosticAction != "start" && diagnosticAction != "stop" && diagnosticAction != "export" {
 			slog.Error("invalid diagnostics action")
 			os.Exit(1)
 		}
-		diagnostics.ConfigureLogging(cfg != nil && cfg.DebugLogging, Version, BuildCommit)
 		if err != nil {
 			slog.Warn("configuration unavailable for diagnostics", "error", err)
 		}
@@ -148,12 +164,14 @@ func main() {
 	}
 	if err != nil {
 		slog.Error("configuration rejected; no transfer started", "error", err)
+		if rejectConfig != nil {
+			rejectConfig()
+		}
 		if ledStatus {
 			runErrorLED()
 		}
 		os.Exit(1)
 	}
-	diagnostics.ConfigureLogging(cfg.DebugLogging, Version, BuildCommit)
 	lfsync.ConfigureStatus(cfg.StatusPath)
 	if ledStatus {
 		runStatusLED(cfg)
@@ -167,7 +185,7 @@ func main() {
 	defer ledCtrl.Stop()
 
 	if webMode {
-		slog.Info("starting web server", "port", cfg.WebPort, "version", Version)
+		slog.Info("starting web server", "port", cfg.WebPort)
 		srv := web.NewServer(cfg.StoragePath, cfg)
 		srv.Version = Version
 		srv.BuildCommit = BuildCommit
@@ -179,14 +197,17 @@ func main() {
 		return
 	}
 
-	slog.Info("starting sync", "port", serialPort, "version", Version)
+	slog.Info("starting sync", "port", serialPort)
 	ledCtrl.SetState(led.Busy)
+	finished := make(chan struct{})
 	orch := &lfsync.Orchestrator{
-		Config: cfg,
-		LED:    ledCtrl,
-		DryRun: dryRun,
+		OnSerialTimeout: serialExitFallback(finished, os.Exit),
+		Config:          cfg,
+		LED:             ledCtrl,
+		DryRun:          dryRun,
 	}
 	result := orch.Run(serialPort)
+	close(finished)
 	switch result {
 	case lfsync.ResultSuccess:
 		slog.Info("sync complete")
@@ -197,6 +218,35 @@ func main() {
 	case lfsync.ResultError:
 		slog.Error("sync failed")
 		os.Exit(1)
+	}
+}
+
+// startupStatusPath is independent of the file being validated. A custom
+// installation can supply the known reader path in the collector's service
+// environment. This does not override status_path for a valid configuration.
+func startupStatusPath() string {
+	if path, ok := os.LookupEnv("LOGFALCON_STARTUP_STATUS_PATH"); ok {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		slog.Warn("ignoring non-absolute LOGFALCON_STARTUP_STATUS_PATH")
+	}
+	return config.Default().StatusPath
+}
+
+// Give Run a chance to retain partial evidence and publish the failure.
+// A blocked kernel write can outlive port.Close. In that case the single-copy
+// process must fail independently of serial, filesystem and logging locks.
+// Readers interpret active status from the exited PID as interrupted.
+func serialExitFallback(finished <-chan struct{}, exit func(int)) func() {
+	return func() {
+		time.AfterFunc(5*time.Second, func() {
+			select {
+			case <-finished:
+			default:
+				exit(1)
+			}
+		})
 	}
 }
 

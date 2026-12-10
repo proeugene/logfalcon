@@ -76,6 +76,9 @@ func (c *Client) SendV2(code uint16, payload []byte) error {
 }
 
 func (c *Client) writeFrame(data []byte, code uint16) error {
+	if !c.deadline.IsZero() && !time.Now().Before(c.deadline) {
+		return &TimeoutError{Message: fmt.Sprintf("deadline exceeded before MSP code %d", code)}
+	}
 	n, err := c.port.Write(data)
 	if err == nil && n != len(data) {
 		err = io.ErrShortWrite
@@ -84,12 +87,15 @@ func (c *Client) writeFrame(data []byte, code uint16) error {
 	return err
 }
 
-// SetDeadline bounds subsequent receive operations as well as their per-request timeout.
+// SetDeadline gates writes and bounds receives alongside their per-request timeout.
 func (c *Client) SetDeadline(deadline time.Time) { c.deadline = deadline }
 
 // Receive blocks until a response frame with the given code arrives or the
 // timeout expires. Decoded frames for other codes are buffered in pending.
 func (c *Client) Receive(code uint16) (*Frame, error) {
+	if !c.deadline.IsZero() && !time.Now().Before(c.deadline) {
+		return nil, &TimeoutError{Message: fmt.Sprintf("deadline exceeded before receiving MSP code %d", code)}
+	}
 	// Check pending buffer first.
 	if f, ok := c.pending[code]; ok {
 		delete(c.pending, code)
@@ -104,6 +110,9 @@ func (c *Client) Receive(code uint16) (*Frame, error) {
 
 	for time.Now().Before(deadline) {
 		n, err := c.port.Read(buf)
+		if !time.Now().Before(deadline) {
+			break
+		}
 		if err != nil && err != io.EOF {
 			return nil, &Error{Message: fmt.Sprintf("read error: %v", err), Cause: err}
 		}
@@ -135,6 +144,9 @@ func (c *Client) Receive(code uint16) (*Frame, error) {
 		}
 	}
 
+	// A timed-out response may be missing its tail. Do not consume the next
+	// request's valid frame as that missing payload or checksum.
+	c.decoder = NewFrameDecoder()
 	return nil, &TimeoutError{Message: fmt.Sprintf("timeout waiting for MSP code %d", code)}
 }
 
@@ -218,13 +230,23 @@ func parseFCVersion(payload []byte) (string, error) {
 	return fmt.Sprintf("%d.%d.%d", major, payload[1], payload[2]), nil
 }
 
-// GetUID returns the 12-byte board UID as a hex string.
+// GetUID returns the 12-byte board UID as a hex string, rejecting unset IDs.
 func (c *Client) GetUID() (string, error) {
+	// Request discards complete pending UID replies. Also discard any
+	// incomplete frame that began before this identity check.
+	c.decoder.reset()
 	f, err := c.Request(MSPUID, nil)
 	if err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(f.Payload), nil
+	if len(f.Payload) != 12 {
+		return "", &Error{Message: "MSP_UID payload must be 12 bytes"}
+	}
+	uid := hex.EncodeToString(f.Payload)
+	if uid == "000000000000000000000000" || uid == "ffffffffffffffffffffffff" {
+		return "", &Error{Message: "MSP_UID is unset"}
+	}
+	return uid, nil
 }
 
 // GetBlackboxConfig returns the blackbox device type.

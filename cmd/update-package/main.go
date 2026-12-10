@@ -13,6 +13,22 @@ import (
 	"strings"
 )
 
+func profileKeys(dir, profile string) (map[string]ed25519.PublicKey, error) {
+	keys, err := update.Keys(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("missing %s update keys", profile)
+	}
+	for id := range keys {
+		if !strings.HasPrefix(id, profile+"-") {
+			return nil, fmt.Errorf("unexpected key %q in %s profile", id, profile)
+		}
+	}
+	return keys, nil
+}
+
 func run() error {
 	var root, binary, out, version, commit, arch, id, verify, public, certify, signedBy string
 	flag.StringVar(&root, "root", ".", "Release source checkout")
@@ -26,7 +42,16 @@ func run() error {
 	flag.StringVar(&public, "public-key", "", "Derive public key into this file (0600 seed is read from UPDATE_SIGNING_SEED)")
 	flag.StringVar(&certify, "certify", "", "Delegate to this existing public key file")
 	flag.StringVar(&signedBy, "signed-by", "", "Current trusted signing key ID for delegation")
+	profile := flag.String("profile", "release", "Trust profile: release or field")
 	flag.Parse()
+	keyDir := filepath.Join(root, "update-keys")
+	switch *profile {
+	case "field":
+		keyDir = filepath.Join(keyDir, "field")
+	case "release":
+	default:
+		return fmt.Errorf("unknown trust profile %q", *profile)
+	}
 	if verify != "" {
 		f, err := os.Open(verify)
 		if err != nil {
@@ -37,7 +62,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		keys, err := update.Keys(filepath.Join(root, "update-keys"))
+		keys, err := profileKeys(keyDir, *profile)
 		if err != nil {
 			return err
 		}
@@ -54,6 +79,13 @@ func run() error {
 	}
 	key := ed25519.NewKeyFromSeed(seed)
 	if certify != "" {
+		keys, err := profileKeys(keyDir, *profile)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(id, *profile+"-") || !key.Public().(ed25519.PublicKey).Equal(keys[signedBy]) {
+			return fmt.Errorf("delegation requires a trusted signer and destination in the %s profile", *profile)
+		}
 		b, err := os.ReadFile(certify)
 		if err != nil {
 			return err
@@ -74,7 +106,7 @@ func run() error {
 	if public != "" {
 		return os.WriteFile(public, []byte(hex.EncodeToString(key.Public().(ed25519.PublicKey))+"\n"), 0644)
 	}
-	keys, err := update.Keys(filepath.Join(root, "update-keys"))
+	keys, err := profileKeys(keyDir, *profile)
 	if err != nil {
 		return err
 	}
@@ -93,21 +125,11 @@ func run() error {
 		}
 		files[name] = b
 	}
-	entries, err := os.ReadDir(filepath.Join(root, "update-keys"))
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".pub") {
-			b, err := os.ReadFile(filepath.Join(root, "update-keys", e.Name()))
-			if err != nil {
-				return err
-			}
-			files["keys/"+e.Name()] = b
-		}
+	for id, pub := range keys {
+		files["keys/"+id+".pub"] = []byte(hex.EncodeToString(pub) + "\n")
 	}
 	m := update.Manifest{Format: update.Format, Version: version, Commit: commit, Architecture: arch, Base: update.Base, KeyID: id, Migration: 1}
-	if b, err := os.ReadFile(filepath.Join(root, "update-keys", "rotation.json")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(keyDir, "rotation.json")); err == nil {
 		if err = json.Unmarshal(b, &m.Certificates); err != nil {
 			return err
 		}

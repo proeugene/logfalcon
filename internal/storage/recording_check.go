@@ -66,10 +66,13 @@ func ReadCaptureCheck(storagePath, sessionID string) (*CaptureCheck, error) {
 	}
 	comparison := c.Comparison
 	if comparison.Outcome == CaptureUnavailable {
-		if comparison.ReferenceSessionID != "" || comparison.ReferenceBytes != 0 {
+		if comparison.ReferenceSessionID != "" || comparison.ReferenceBytes != 0 || comparison.ReferenceSHA256 != "" {
 			return nil, fmt.Errorf("unexpected capture reference")
 		}
 		return &c, nil
+	}
+	if digest := comparison.ReferenceSHA256; digest != "" && (!lowerHex(digest, sha256.Size) || (comparison.Outcome == CaptureIdentical && digest != c.SHA256)) {
+		return nil, fmt.Errorf("inconsistent capture reference digest")
 	}
 	ref := comparison.ReferenceSessionID
 	if !fs.ValidPath(ref) || strings.ContainsAny(ref, `\:`) || strings.Count(ref, "/") != 1 ||

@@ -1,10 +1,7 @@
 #!/bin/bash -e
-# Disable Bookworm first-boot user config wizard — user is pre-configured by pi-gen
-# (FIRST_USER_NAME/FIRST_USER_PASS in pi-gen/config). Belt-and-suspenders: also
-# create userconf.txt in the boot partition, which is the official Bookworm headless
-# mechanism and prevents userconf-pi from prompting interactively on first boot.
-#
-# This file runs on the HOST (not in chroot) so ROOTFS_DIR is available.
+# This host-side stage supplies headless credentials for fresh images only.
+# The default password is discarded. An operator can replace userconf.txt
+# and add an ssh marker on the boot partition before first boot.
 
 # Copy source code into chroot for installation
 # BASE_DIR is exported by pi-gen's build.sh and points to the pi-gen root.
@@ -67,9 +64,14 @@ fi
 # Without this, the Pi shows an interactive "enter username" prompt on first boot.
 BOOT_DIR="${ROOTFS_DIR}/boot/firmware"
 [ -d "$BOOT_DIR" ] || BOOT_DIR="${ROOTFS_DIR}/boot"
-HASHED=$(openssl passwd -6 'logfalcon')
-echo "pi:${HASHED}" > "${BOOT_DIR}/userconf.txt"
-echo "[logfalcon] Created ${BOOT_DIR}/userconf.txt for headless first boot"
+# Fail closed if entropy generation or hashing fails. Only the hash reaches disk.
+HASHED=$(set -o pipefail; openssl rand -hex 32 | openssl passwd -6 -stdin)
+[[ $HASHED =~ ^\$6\$[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$ ]] || {
+    echo "ERROR: failed to generate headless credentials" >&2
+    exit 1
+}
+printf 'pi:%s\n' "$HASHED" > "$BOOT_DIR/userconf.txt"
+unset HASHED
 
 # Enable services in chroot
 on_chroot << CHEOF
@@ -92,11 +94,5 @@ CHEOF
 # mode, which prevents the Pi from enumerating FC devices plugged into it.
 # FC detection (the primary function of this device) requires host mode.
 #
-# SSH via Wi-Fi hotspot (ssh pi@192.168.4.1) is the standard access method.
-#
-# To enable USB gadget SSH for debugging, add these lines to config.txt:
-#   dtoverlay=dwc2
-# And append to cmdline.txt (same line, before rootwait):
-#   modules-load=dwc2,g_ether
-# Then set your host IP to 10.55.55.2 and ssh pi@10.55.55.1.
-echo "[logfalcon] USB gadget SSH intentionally disabled — OTG port in host mode for FC detection"
+# Network SSH also defaults off. For first-boot opt-in see docs/guide.html.
+echo "[logfalcon] USB OTG stays in host mode for FC detection"

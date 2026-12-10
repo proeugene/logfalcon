@@ -29,6 +29,7 @@ die()   { error "$*"; exit 1; }
 UPGRADING=0
 if [[ -e "$INSTALL_DIR/logfalcon" || -e /etc/systemd/system/logfalcon@.service ||
       -f "$CONFIG_DIR/logfalcon.toml" || -f "$CONFIG_DIR/hostapd.conf" ||
+      -L "$CONFIG_DIR/logfalcon.toml" || -L "$CONFIG_DIR/hostapd.conf" ||
       -f /etc/hostapd/hostapd.conf || -L /etc/hostapd/hostapd.conf ]]; then
     UPGRADING=1
     if [[ ! -f "$CONFIG_DIR/logfalcon.toml" ]] || [[ ! -f "$CONFIG_DIR/hostapd.conf" && ! -f /etc/hostapd/hostapd.conf ]]; then
@@ -73,19 +74,23 @@ fetch_asset() {
         wget -qO "$ASSET_DIR/$1" "$ASSET_BASE/$1"
     fi
 }
-for asset in logfalcon-update.service logfalcon-update.path logfalcon@.service logfalcon-web.service logfalcon-config-apply.service \
+assets=(logfalcon-update.service logfalcon-update.path logfalcon@.service logfalcon-web.service logfalcon-config-apply.service \
     logfalcon-wifi-init.service logfalcon-boot-led.service logfalcon-ready-led.service \
     logfalcon-runtime.service logfalcon-diagnostics.service logfalcon-diagnostics-export.service \
     logfalcon-diagnostics-export.timer config-apply.sh wifi-init.sh logfalcon-boot-led.sh \
     99-betaflight-fc.rules journald.conf 50-logfalcon.rules logfalcon-shutdown.service \
-    logfalcon-default.toml logfalcon-boot-config.txt logfalcon-build.txt update-keys.txt checksums.txt; do
+    logfalcon-default.toml logfalcon-boot-config.txt logfalcon-build.txt update-keys.txt)
+for asset in "${assets[@]}" checksums.txt; do
     fetch_asset "$asset" || die "Release $VERSION lacks required integration assets; no system changes made. Choose a release that includes the required assets."
 done
 
-while IFS= read -r key; do
- [[ "$key" =~ ^update-key-[A-Za-z0-9_-]+\.pub$ ]] || die "Unsafe update key name."
- fetch_asset "$key" || die "Trusted update key missing."
+update_keys=()
+while IFS= read -r key || [[ -n "$key" ]]; do
+    [[ "$key" =~ ^update-key-release-[A-Za-z0-9_-]+\.pub$ ]] || die "Unsafe update key name."
+    fetch_asset "$key" || die "Trusted update key missing."
+    update_keys+=("$key")
 done < "$ASSET_DIR/update-keys.txt"
+[[ ${#update_keys[@]} -gt 0 ]] || die "Missing release update key."
 
 # --- Download binary
 BINARY_URL="https://github.com/$REPO/releases/download/$VERSION/logfalcon-$SUFFIX"
@@ -99,33 +104,36 @@ else
 fi
 # Verify every executable and integration asset before changing the machine.
 command -v sha256sum >/dev/null || die "sha256sum is required."
-while IFS= read -r downloaded; do
-    asset=$(basename "$downloaded")
-    [[ "$asset" == checksums.txt ]] && continue
+for asset in "${assets[@]}" "${update_keys[@]}" "logfalcon-$SUFFIX"; do
+    downloaded="$ASSET_DIR/$asset"
+    [[ -f "$downloaded" ]] || die "Missing downloaded asset $asset; no changes made."
     expected=$(awk -v name="$asset" '$2 == name { print $1 }' "$ASSET_DIR/checksums.txt")
     [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "Missing/ambiguous checksum for $asset; no changes made."
     actual=$(sha256sum "$downloaded" | awk '{print $1}')
     [[ "$actual" == "$expected" ]] || die "Checksum mismatch for $asset; no changes made."
-done < <(find "$ASSET_DIR" -maxdepth 1 -type f)
+done
+for key in "${update_keys[@]}"; do
+  awk 'NR!=1 || length!=64 || /[^0-9a-f]/ {bad=1} END {exit (bad || NR!=1)}' "$ASSET_DIR/$key" || die "Invalid release key."
+done
 chmod +x "$BINARY_TMP"
 
 # Quick sanity check
-file "$BINARY_TMP" | grep -qi "ELF.*ARM\|ELF.*aarch64" || die "Downloaded file is not an ARM executable."
+binary_type=$(file "$BINARY_TMP") || die "Cannot inspect downloaded binary."
+grep -Eqi "ELF.*(ARM|aarch64)" <<<"$binary_type" || die "Downloaded file is not an ARM executable."
 release_version=$(sed -n '1p' "$ASSET_DIR/logfalcon-build.txt")
 release_commit=$(sed -n '2p' "$ASSET_DIR/logfalcon-build.txt")
 [[ "$release_version" == "$VERSION" && "$release_commit" =~ ^[0-9a-f]{40}$ ]] || die "Invalid release identity."
 [[ "$("$BINARY_TMP" --version)" == "logfalcon $VERSION ($release_commit)" ]] || die "Binary and integration assets refer to different builds."
 info "Verified release $VERSION at $release_commit."
 
-if [[ $UPGRADING -eq 1 ]]; then
- [[ -x "$INSTALL_DIR/logfalcon" ]] || { echo "Legacy runtime has no recoverable Go binary; use the documented migration/recovery route." >&2; exit 1; }
- "$BINARY_TMP" --check-upgrade-config --config "$CONFIG_DIR/logfalcon.toml"
- mkdir -p /run/logfalcon
- exec 9>/run/logfalcon/transfer.lock
- chown bbsyncer:bbsyncer /run/logfalcon/transfer.lock
- flock -n 9 || die "Copy or shutdown is active; retry bootstrap when idle."
- [[ ! -e /run/logfalcon/shutdown.pending ]] || die "Shutdown pending; retry after boot."
+bootstrap_install() {
+# Replaced by the transactional boot config service. Retire the legacy unit
+# before systemd reloads or restarts any services during the install.
+if [[ $UPGRADING -eq 1 && ( -e /etc/systemd/system/logfalcon-firstboot.service ||
+      -L /etc/systemd/system/logfalcon-firstboot.service ) ]]; then
+    systemctl disable --now logfalcon-firstboot.service
 fi
+
 # --- Install packages
 info "Installing required packages..."
 apt-get update -qq
@@ -143,38 +151,45 @@ usermod -a -G gpio "$SERVICE_USER" 2>/dev/null || true
 
 # --- Install binary and directories -----------------------------------------
 info "Installing files..."
-mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$LOG_DIR"
+# On upgrades the bootstrap guard has secured the existing directory.
+if [[ $UPGRADING -eq 0 ]]; then
+    [[ ! -L "$INSTALL_DIR" ]] || die "Installation directory must not be a symlink."
+    install -d -m 755 -o root -g root "$INSTALL_DIR"
+fi
 
-install -m 755 "$BINARY_TMP" "$INSTALL_DIR/logfalcon"
+# The install directory is now root-owned. Some versions of GNU install
+# refuse to replace a link to a directory even with -T. Unlink only the
+# named symlink and still let install reject a real destination directory.
+install_executable() {
+    local dest="$INSTALL_DIR/$2"
+    if [[ -L "$dest" ]]; then unlink "$dest"; fi
+    install -T -m 755 -o root -g root "$1" "$dest"
+}
+install_executable "$BINARY_TMP" logfalcon
 rm -f "$BINARY_TMP"
 
-chown -R "$SERVICE_USER":"$SERVICE_USER" "$CONFIG_DIR" "$LOG_DIR"
-chown -R root:root "$INSTALL_DIR"
-chmod 755 "$LOG_DIR"
-
-# --- Install config ----------------------------------------------------------
-if [[ ! -f "$CONFIG_DIR/logfalcon.toml" ]]; then
-    install -m 600 "$ASSET_DIR/logfalcon-default.toml" "$CONFIG_DIR/logfalcon.toml"
-    chown "$SERVICE_USER":"$SERVICE_USER" "$CONFIG_DIR/logfalcon.toml"
-    chmod 600 "$CONFIG_DIR/logfalcon.toml"
+# Existing configuration and logs may be on an operator-managed filesystem.
+if [[ $UPGRADING -eq 0 ]]; then
+    mkdir -p "$CONFIG_DIR"
+    install -d -m 755 -o "$SERVICE_USER" -g "$SERVICE_USER" "$LOG_DIR"
+    install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" "$ASSET_DIR/logfalcon-default.toml" "$CONFIG_DIR/logfalcon.toml"
     info "Created default config at $CONFIG_DIR/logfalcon.toml"
 else
     info "Config already exists at $CONFIG_DIR/logfalcon.toml — keeping it."
 fi
 
-if [[ $UPGRADING -eq 0 ]]; then touch "$CONFIG_DIR/identity.pending"; fi
-
 # Offline updater: isolated inbox, root-owned journal, executable and trust store.
-install -m 755 "$INSTALL_DIR/logfalcon" "$INSTALL_DIR/updater"
+install_executable "$INSTALL_DIR/logfalcon" updater
+if compgen -G '/usr/share/logfalcon/update-keys/field-*.pub' >/dev/null; then
+  echo "WARNING: Existing field update trust is preserved. Use a fresh release image for release-only trust." >&2
+fi
 install -d -m 755 /var/lib/logfalcon-update /var/lib/logfalcon-update/state /usr/share/logfalcon/update-keys
-install -d -m 770 /var/lib/logfalcon-update/inbox
-chown bbsyncer:bbsyncer /var/lib/logfalcon-update/inbox
+install -d -m 770 -o bbsyncer -g bbsyncer /var/lib/logfalcon-update/inbox
 install -m 644 "$ASSET_DIR/logfalcon-update.service" "$ASSET_DIR/logfalcon-update.path" /etc/systemd/system/
 # Public trust keys must be distributed as authenticated release assets.
-for key in "$ASSET_DIR"/update-key-*.pub; do
-  [[ -f "$key" ]] || continue
-  name="${key##*/}"; name="${name#update-key-}"
-  install -m 644 "$key" "/usr/share/logfalcon/update-keys/$name"
+for key in "${update_keys[@]}"; do
+  name="${key#update-key-}"
+  install -m 644 "$ASSET_DIR/$key" "/usr/share/logfalcon/update-keys/$name"
 done
 systemctl daemon-reload
 systemctl enable logfalcon-update.service logfalcon-update.path
@@ -198,9 +213,9 @@ for asset in logfalcon@.service logfalcon-web.service logfalcon-config-apply.ser
     logfalcon-diagnostics-export.service logfalcon-diagnostics-export.timer logfalcon-shutdown.service; do
     install -m 644 "$ASSET_DIR/$asset" /etc/systemd/system/
 done
-install -m 755 "$ASSET_DIR/config-apply.sh" "$INSTALL_DIR/config-apply.sh"
-install -m 755 "$ASSET_DIR/wifi-init.sh" "$INSTALL_DIR/wifi-init.sh"
-install -m 755 "$ASSET_DIR/logfalcon-boot-led.sh" "$INSTALL_DIR/boot-led.sh"
+install_executable "$ASSET_DIR/config-apply.sh" config-apply.sh
+install_executable "$ASSET_DIR/wifi-init.sh" wifi-init.sh
+install_executable "$ASSET_DIR/logfalcon-boot-led.sh" boot-led.sh
 install -m 644 "$ASSET_DIR/99-betaflight-fc.rules" /etc/udev/rules.d/
 udevadm control --reload-rules
 mkdir -p /etc/systemd/journald.conf.d /var/log/journal /var/lib/logfalcon
@@ -233,10 +248,7 @@ systemctl enable systemd-networkd
 
 # hostapd
 mkdir -p /etc/hostapd
-if [[ ! -f "$CONFIG_DIR/hostapd.conf" && -f /etc/hostapd/hostapd.conf ]]; then
-    cp -L /etc/hostapd/hostapd.conf "$CONFIG_DIR/hostapd.conf"
-fi
-if [[ ! -f "$CONFIG_DIR/hostapd.conf" ]]; then
+if [[ $UPGRADING -eq 0 ]]; then
 cat > /etc/logfalcon/hostapd.conf <<'HAPEOF'
 interface=wlan0
 driver=nl80211
@@ -256,10 +268,12 @@ max_num_sta=8
 country_code=GB
 ieee80211d=1
 HAPEOF
-fi
-# Allow bbsyncer (web server) to rewrite hostapd.conf for settings save
+# Allow bbsyncer to rewrite settings after publishing the fresh configuration.
 chown bbsyncer:bbsyncer /etc/logfalcon/hostapd.conf
 chmod 600 /etc/logfalcon/hostapd.conf
+touch "$CONFIG_DIR/identity.pending"
+chown bbsyncer:bbsyncer "$CONFIG_DIR"
+fi
 ln -sfn ../logfalcon/hostapd.conf /etc/hostapd/hostapd.conf
 sed -i 's|#DAEMON_CONF=.*|DAEMON_CONF="/etc/hostapd/hostapd.conf"|' /etc/default/hostapd 2>/dev/null || true
 
@@ -273,7 +287,8 @@ NMEOF
 # dnsmasq
 cat > /etc/dnsmasq.d/logfalcon.conf <<DNSEOF
 interface=wlan0
-bind-interfaces
+# Follow the AP address as networkd adds it, including after a restart.
+bind-dynamic
 dhcp-range=192.168.4.2,192.168.4.20,24h
 dhcp-option=option:router,${HOTSPOT_IP}
 log-dhcp
@@ -316,8 +331,8 @@ ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev
 update_config=1
 EOF
 fi
-if [[ -f /etc/default/crda ]] && ! grep -q '^REGDOMAIN=' /etc/default/crda; then
-    echo "REGDOMAIN=$(sed -n 's/^country_code=//p' /etc/logfalcon/hostapd.conf)" >> /etc/default/crda
+if [[ $UPGRADING -eq 0 && -f /etc/default/crda ]] && ! grep -q '^REGDOMAIN=' /etc/default/crda; then
+    echo "REGDOMAIN=GB" >> /etc/default/crda
 fi
 
 rfkill unblock wlan 2>/dev/null || true
@@ -395,3 +410,15 @@ info "  Binary:    $INSTALL_DIR/logfalcon"
 echo ""
 info "  Reboot to start all services: sudo reboot"
 echo ""
+}
+
+if [[ $UPGRADING -eq 1 ]]; then
+    [[ -x "$INSTALL_DIR/logfalcon" ]] || { echo "Legacy runtime has no recoverable Go binary; use the documented migration/recovery route." >&2; exit 1; }
+    # The guard starts Bash with both appliance locks inherited. Passing the
+    # parsed function also supports running the release installer via stdin.
+    bootstrap_script=$(declare -p INSTALL_DIR CONFIG_DIR LOG_DIR SERVICE_USER HOTSPOT_IP UPGRADING ASSET_DIR BINARY_TMP update_keys RED GREEN YELLOW NC; declare -f info warn error die bootstrap_install)
+    "$BINARY_TMP" --bootstrap-upgrade --config "$CONFIG_DIR/logfalcon.toml" -- \
+        "$BASH" -euo pipefail -c "$bootstrap_script"$'\nbootstrap_install'
+else
+    bootstrap_install
+fi

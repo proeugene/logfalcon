@@ -1,0 +1,17 @@
+.handover {display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:1rem;overflow-wrap:anywhere}
+.handover-main,.handover-info {display:grid;grid-template-columns:minmax(0,1fr);gap:1rem;align-content:start}
+.handover-step {padding:clamp(1rem,3vw,1.5rem)}
+.handover-step .eyebrow {color:var(--accent);display:block;margin-bottom:.45rem}
+.handover-step .field-note {margin-top:.65rem}
+.handover-buttons {display:flex;gap:.5rem;flex-wrap:wrap}
+.handover-name {font: .8rem/1.45 ui-monospace,monospace;color:var(--muted)}
+.handover details,.handover-row {border-top:1px solid var(--line)}
+.handover summary {color:var(--text);font-weight:600;font-size:.93rem}
+.handover-choices summary {color:var(--accent)}
+.handover-row {padding-block:.8rem;display:grid;gap:.4rem}
+.handover-row label {margin:0;display:flex;align-items:center;gap:.5rem;min-height:44px;font-weight:600}
+.handover-row input {margin:0}
+.handover .warning-card {color:var(--warning)}
+.handover .readiness p {font-size:.875rem}
+.handover .readiness:last-of-type {margin-bottom:.75rem}
+@media(max-width:760px){.handover{grid-template-columns:minmax(0,1fr)}.handover-buttons>*{flex:auto}}

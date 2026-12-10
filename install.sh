@@ -141,7 +141,15 @@ if [[ $UPGRADING -eq 0 ]]; then
     install -d -m 755 -o root -g root "$INSTALL_DIR"
 fi
 
-install -T -m 755 -o root -g root "$BINARY_SRC" "$INSTALL_DIR/logfalcon"
+# The install directory is now root-owned. Some versions of GNU install
+# refuse to replace a link to a directory even with -T. Unlink only the
+# named symlink and still let install reject a real destination directory.
+install_executable() {
+    local dest="$INSTALL_DIR/$2"
+    if [[ -L "$dest" ]]; then unlink "$dest"; fi
+    install -T -m 755 -o root -g root "$1" "$dest"
+}
+install_executable "$BINARY_SRC" logfalcon
 
 # Existing configuration and logs may be on an operator-managed filesystem.
 if [[ $UPGRADING -eq 0 ]]; then
@@ -292,15 +300,15 @@ cp "$SCRIPT_DIR/system/logfalcon-wifi-init.service" /etc/systemd/system/
 for unit in logfalcon-runtime.service logfalcon-diagnostics.service logfalcon-diagnostics-export.service logfalcon-diagnostics-export.timer logfalcon-shutdown.service; do
   install -m 644 "$SCRIPT_DIR/system/$unit" /etc/systemd/system/
 done
-install -T -m 755 -o root -g root "$SCRIPT_DIR/system/wifi-init.sh" "$INSTALL_DIR/wifi-init.sh"
+install_executable "$SCRIPT_DIR/system/wifi-init.sh" wifi-init.sh
 mkdir -p /etc/systemd/journald.conf.d /var/log/journal
 install -m 644 "$SCRIPT_DIR/system/journald.conf" /etc/systemd/journald.conf.d/logfalcon.conf
 
 # Boot LED heartbeat script
-install -T -m 755 -o root -g root "$SCRIPT_DIR/system/logfalcon-boot-led.sh" "$INSTALL_DIR/boot-led.sh"
+install_executable "$SCRIPT_DIR/system/logfalcon-boot-led.sh" boot-led.sh
 
 # Offline updater: isolated inbox, root-owned journal, executable and trust store.
-install -T -m 755 -o root -g root "$INSTALL_DIR/logfalcon" "$INSTALL_DIR/updater"
+install_executable "$INSTALL_DIR/logfalcon" updater
 if compgen -G '/usr/share/logfalcon/update-keys/field-*.pub' >/dev/null; then
   echo "WARNING: Existing field update trust is preserved. Use a fresh release image for release-only trust." >&2
 fi
@@ -313,7 +321,7 @@ systemctl enable logfalcon-update.service logfalcon-update.path
 systemctl start logfalcon-update.path
 
 # Config-apply script (boot-time SSID/password applicator)
-install -T -m 755 -o root -g root "$SCRIPT_DIR/system/config-apply.sh" "$INSTALL_DIR/config-apply.sh"
+install_executable "$SCRIPT_DIR/system/config-apply.sh" config-apply.sh
 mkdir -p /var/lib/logfalcon
 cp "$SCRIPT_DIR/system/logfalcon-config-apply.service" /etc/systemd/system/
 

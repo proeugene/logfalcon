@@ -98,6 +98,12 @@ while [[ $# -gt 0 ]]; do
         *) args+=("$1"); shift ;;
     esac
 done
+# Some GNU install versions reject a symlink to a directory even with -T.
+dest="${args[${#args[@]}-1]}"
+if [[ -L "$dest" && -d "$dest" ]]; then
+    echo "cannot overwrite directory link: $dest" >&2
+    exit 1
+fi
 exec /usr/bin/install "${args[@]}"
 `)
 	writeFixture(t, filepath.Join(bin, "uname"), "#!/bin/sh\necho x86_64\n")

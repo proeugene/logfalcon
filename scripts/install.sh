@@ -157,7 +157,15 @@ if [[ $UPGRADING -eq 0 ]]; then
     install -d -m 755 -o root -g root "$INSTALL_DIR"
 fi
 
-install -T -m 755 -o root -g root "$BINARY_TMP" "$INSTALL_DIR/logfalcon"
+# The install directory is now root-owned. Some versions of GNU install
+# refuse to replace a link to a directory even with -T. Unlink only the
+# named symlink and still let install reject a real destination directory.
+install_executable() {
+    local dest="$INSTALL_DIR/$2"
+    if [[ -L "$dest" ]]; then unlink "$dest"; fi
+    install -T -m 755 -o root -g root "$1" "$dest"
+}
+install_executable "$BINARY_TMP" logfalcon
 rm -f "$BINARY_TMP"
 
 # Existing configuration and logs may be on an operator-managed filesystem.
@@ -171,7 +179,7 @@ else
 fi
 
 # Offline updater: isolated inbox, root-owned journal, executable and trust store.
-install -T -m 755 -o root -g root "$INSTALL_DIR/logfalcon" "$INSTALL_DIR/updater"
+install_executable "$INSTALL_DIR/logfalcon" updater
 if compgen -G '/usr/share/logfalcon/update-keys/field-*.pub' >/dev/null; then
   echo "WARNING: Existing field update trust is preserved. Use a fresh release image for release-only trust." >&2
 fi
@@ -205,9 +213,9 @@ for asset in logfalcon@.service logfalcon-web.service logfalcon-config-apply.ser
     logfalcon-diagnostics-export.service logfalcon-diagnostics-export.timer logfalcon-shutdown.service; do
     install -m 644 "$ASSET_DIR/$asset" /etc/systemd/system/
 done
-install -T -m 755 -o root -g root "$ASSET_DIR/config-apply.sh" "$INSTALL_DIR/config-apply.sh"
-install -T -m 755 -o root -g root "$ASSET_DIR/wifi-init.sh" "$INSTALL_DIR/wifi-init.sh"
-install -T -m 755 -o root -g root "$ASSET_DIR/logfalcon-boot-led.sh" "$INSTALL_DIR/boot-led.sh"
+install_executable "$ASSET_DIR/config-apply.sh" config-apply.sh
+install_executable "$ASSET_DIR/wifi-init.sh" wifi-init.sh
+install_executable "$ASSET_DIR/logfalcon-boot-led.sh" boot-led.sh
 install -m 644 "$ASSET_DIR/99-betaflight-fc.rules" /etc/udev/rules.d/
 udevadm control --reload-rules
 mkdir -p /etc/systemd/journald.conf.d /var/log/journal /var/lib/logfalcon

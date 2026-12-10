@@ -8,7 +8,7 @@ import (
 )
 
 func TestUpdateRecoveryCheckedUnderTransferLock(t *testing.T) {
-	for _, state := range []string{`{"Phase":"activating"}`, `{"Phase":"restarting"}`, `{"Phase":"unknown"}`, `{broken`} {
+	for _, state := range []string{`{"Phase":"activating"}`, `{"Phase":"restarting"}`, `{"Phase":"unknown"}`, `{"Phase":"activating","phase":"idle"}`, `{broken`} {
 		t.Run(state, func(t *testing.T) {
 			o, peer := transferFixture(t, 1, "")
 			if err := BeginTransfer("previous"); err != nil {
@@ -20,7 +20,7 @@ func TestUpdateRecoveryCheckedUnderTransferLock(t *testing.T) {
 			SetStatus("complete", 100, "Previous copy saved.")
 			previousID := GetStatus().TransferID
 			checked := false
-			o.readUpdateState = func(path string) ([]byte, error) {
+			o.ReadUpdateState = func(path string) ([]byte, error) {
 				checked = true
 				lock, err := acquireTransferLock(filepath.Dir(o.Config.StatusPath))
 				if err == nil {

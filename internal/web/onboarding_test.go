@@ -2,14 +2,16 @@ package web
 
 import (
 	"errors"
-	"github.com/proeugene/logfalcon/internal/config"
-	"github.com/proeugene/logfalcon/internal/settings"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/proeugene/logfalcon/internal/config"
+	"github.com/proeugene/logfalcon/internal/settings"
 )
 
 func TestOptionalSetupAndLiteralPassword(t *testing.T) {
@@ -129,5 +131,45 @@ func TestSkipRequiresSuccessfulRecovery(t *testing.T) {
 	cfg, err = config.Load(s.configPath)
 	if err != nil || !cfg.SetupCompleted || cfg.HotspotSSID != "Original" || cfg.HotspotPassword != "safe-test-password" {
 		t.Fatal("retry did not preserve credentials and complete setup")
+	}
+}
+
+func TestSettingsRejectsURLQueryAndDuplicateFields(t *testing.T) {
+	s, _ := newTestServer(t)
+	dir := t.TempDir()
+	s.configPath = filepath.Join(dir, "logfalcon.toml")
+	s.hotspotPath = filepath.Join(dir, "hostapd.conf")
+	for path, data := range map[string]string{
+		s.configPath:  "hotspot_ssid = \"Original\"\nhotspot_password = \"safe-test-password\"\n",
+		s.hotspotPath: "ssid=Original\nwpa_passphrase=safe-test-password\ncountry_code=GB\n",
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restarts := 0
+	s.restartHotspot = func() error { restarts++; return nil }
+	for _, tc := range []struct {
+		name  string
+		query url.Values
+		body  url.Values
+	}{
+		{"query only", url.Values{"csrf_token": {s.csrfToken}, "skip": {"1"}}, nil},
+		{"query password", url.Values{"password": {"should-not-be-used"}}, url.Values{"csrf_token": {s.csrfToken}, "ssid": {"Changed"}}},
+		{"duplicate password", nil, url.Values{"csrf_token": {s.csrfToken}, "ssid": {"Changed"}, "password": {"test-password-one", "test-password-two"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := "/settings"
+			if tc.query != nil {
+				target += "?" + tc.query.Encode()
+			}
+			r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(tc.body.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest || restarts != 0 {
+				t.Fatalf("invalid settings submission reached a mutation: status=%d restarts=%d", w.Code, restarts)
+			}
+		})
 	}
 }

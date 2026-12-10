@@ -32,6 +32,7 @@ type CaptureComparison struct {
 	Outcome            string `json:"outcome"`
 	ReferenceSessionID string `json:"reference_session_id,omitempty"`
 	ReferenceBytes     int64  `json:"reference_bytes,omitempty"`
+	ReferenceSHA256    string `json:"reference_sha256,omitempty"`
 	IndexLimited       bool   `json:"index_limited,omitempty"`
 }
 
@@ -49,6 +50,7 @@ func CompareCapture(ref *CaptureReference, size int64, fullSHA, prefixSHA string
 	}
 	c.ReferenceSessionID = ref.SessionID
 	c.ReferenceBytes = ref.Bytes
+	c.ReferenceSHA256 = ref.SHA256
 	c.Outcome = CaptureChanged
 	if size == ref.Bytes && fullSHA == ref.SHA256 {
 		c.Outcome = CaptureIdentical

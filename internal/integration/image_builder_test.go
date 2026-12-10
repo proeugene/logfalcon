@@ -95,12 +95,48 @@ prepare_pigen "$1"
 export ROOTFS_DIR="$1/rootfs"
 bash -e "$1/stage0/prerun.sh"
 cat "$ROOTFS_DIR/etc/apt/apt.conf.d/99-logfalcon-build-downloads"
+lists="$ROOTFS_DIR/var/lib/apt/lists"
+mkdir -p "$lists/partial" "$ROOTFS_DIR/usr/share/doc/pkg"
+touch "$lists/mirror_Packages" "$lists/lock" "$ROOTFS_DIR/usr/share/doc/pkg/copyright"
 bash -e "$1/export-image/05-finalise/01-run.sh"
 test ! -e "$ROOTFS_DIR/etc/apt/apt.conf.d/99-logfalcon-build-downloads"
+test ! -e "$lists/mirror_Packages"
+test -f "$lists/lock"
+test -d "$lists/partial"
+test -f "$ROOTFS_DIR/usr/share/doc/pkg/copyright"
 `, "test", dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil || !bytes.Contains(out, []byte(`Acquire::http::Pipeline-Depth "0";`)) || !bytes.Contains(out, []byte(`Acquire::Retries "3";`)) {
 		t.Fatalf("temporary download options: %v %s", err, out)
+	}
+}
+
+func TestWebStartupPrerequisites(t *testing.T) {
+	unit, err := os.ReadFile("../../system/logfalcon-web.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"After=logfalcon-config-apply.service hostapd.service logfalcon-runtime.service", "Requires=logfalcon-runtime.service logfalcon-config-apply.service"} {
+		if !strings.Contains(string(unit), "\n"+line+"\n") {
+			t.Fatalf("web startup ordering lost %q", line)
+		}
+	}
+}
+
+func TestHotspotAddressBinding(t *testing.T) {
+	for _, file := range []string{"../../install.sh", "../../scripts/install.sh", "../../pi-gen/stage-logfalcon/00-install-logfalcon/02-run-chroot.sh"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range []string{"interface=wlan0", "bind-dynamic", "After=sys-subsystem-net-devices-wlan0.device systemd-networkd.service logfalcon-wifi-init.service", "Restart=on-failure"} {
+			if !strings.Contains(string(b), "\n"+line+"\n") {
+				t.Fatalf("%s missing %q", file, line)
+			}
+		}
+		if strings.Contains(string(b), "\nbind-interfaces\n") {
+			t.Fatalf("%s mixes incompatible binding modes", file)
+		}
 	}
 }
 

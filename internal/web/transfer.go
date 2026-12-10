@@ -12,13 +12,15 @@ import (
 
 type transferPresentation struct {
 	statusPresentation
-	ActionHref  string
-	ActionLabel string
+	ActionHref   string
+	ActionLabel  string
+	ExplorerHref string
 }
 
 // Stable reason codes carry the actionable distinction. Unknown or older
 // statuses retain the cautious generic message; free-form errors are not parsed.
 var transferNextActions = map[string]string{
+	"start_failed":           "Copy could not start. Wait for other operations to finish and reconnect the controller.",
 	"unsupported_controller": "This controller is not supported. Check compatibility before trying again.",
 	"unsupported_firmware":   "Check the supported firmware versions before trying again.",
 	"fc_sd_card":             "Read the controller’s SD card directly. LogFalcon copies internal flash.",
@@ -78,6 +80,9 @@ func presentTransfer(s lfSync.Status) transferPresentation {
 	}
 	p.Body = fmt.Sprintf("%s · %s saved. %s", controller, recordingSize(copy.Bytes), outcome)
 	file := url.URL{Path: "/download/" + copy.SessionID + "/" + storage.RawFlashFilename}
+	if validCaptureSession(copy.SessionID) {
+		p.ExplorerHref = explorerURL(copy.SessionID)
+	}
 	p.ActionHref, p.ActionLabel = file.EscapedPath(), "Download saved .bbl"
 	return p
 }

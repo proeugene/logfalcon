@@ -64,6 +64,8 @@ button:disabled { opacity: .5; cursor: default; }
 .brand-mark { display: block; width: 26px; height: 26px; }
 .brand-name { font: 700 21px/1 var(--display); letter-spacing: -.06em; }
 .nav { display: flex; gap: 4px; }
+.health-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-bottom: .75rem; }
+.health-actions .btn { flex: 1 1 10rem; }
 .nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; color: var(--muted); font-size: 14px; text-decoration: none; }
 .nav a[aria-current=page] { border-radius: var(--radius); color: var(--accent); background: var(--bg); font-weight: 600; }
 .nav a:hover, .text-link:hover { text-decoration: underline; }
@@ -206,7 +208,7 @@ dialog p { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
   #hero-action { width: 100%; }
   .form-actions button, .form-actions .btn, .dialog-actions button { flex: 1; }
 }
-@media (max-width: 430px) {
+@media (max-width: 545px) {
   html { scroll-padding-top: 7rem; }
   .topbar-inner { display: grid; gap: 0; justify-content: stretch; padding-bottom: 4px; }
   .brand { justify-self: start; }
@@ -216,6 +218,8 @@ dialog p { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
   .progress-numbers { font-size: 12px; }
 }
 @media (max-width: 22rem) {
+  .nav { gap: 0; }
+  .nav a { padding-inline: 2px; font-size: 13px; }
   .steps, .update-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .steps li, .update-steps li { flex-direction: row; align-items: center; }
   .session-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }

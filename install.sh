@@ -54,6 +54,7 @@ fi
 UPGRADING=0
 if [[ -e "$INSTALL_DIR/logfalcon" || -e /etc/systemd/system/logfalcon@.service ||
       -f "$CONFIG_DIR/logfalcon.toml" || -f "$CONFIG_DIR/hostapd.conf" ||
+      -L "$CONFIG_DIR/logfalcon.toml" || -L "$CONFIG_DIR/hostapd.conf" ||
       -f /etc/hostapd/hostapd.conf || -L /etc/hostapd/hostapd.conf ]]; then
     UPGRADING=1
     if [[ ! -f "$CONFIG_DIR/logfalcon.toml" ]] || [[ ! -f "$CONFIG_DIR/hostapd.conf" && ! -f /etc/hostapd/hostapd.conf ]]; then
@@ -64,6 +65,13 @@ if [[ -e "$INSTALL_DIR/logfalcon" || -e /etc/systemd/system/logfalcon@.service |
         echo "Upgrade preserves settings. Edit the boot config to change credentials." >&2; exit 1
     fi
 fi
+release_keys=("$SCRIPT_DIR"/update-keys/release-*.pub)
+for key in "${release_keys[@]}"; do
+  if [[ ! -f "$key" || -L "$key" ]] || ! awk 'NR!=1 || length!=64 || /[^0-9a-f]/ {bad=1} END {exit (bad || NR!=1)}' "$key"; then
+    echo "Missing or invalid release update key." >&2
+    exit 1
+  fi
+done
 # Detect architecture and copy appropriate binary
 ARCH=$(uname -m)
 if [[ "$(getconf LONG_BIT)" == 32 && "$ARCH" == aarch64 ]]; then ARCH=armv7l; fi
@@ -96,14 +104,12 @@ done
 
 # Validate existing values before any machine change. Bootstrap is limited to
 # complete Go/TOML installations; legacy Python layouts require manual recovery.
-if [[ $UPGRADING -eq 1 ]]; then
- [[ -x "$INSTALL_DIR/logfalcon" ]] || { echo "Legacy runtime has no recoverable Go binary; use the documented migration/recovery route." >&2; exit 1; }
-  "$BINARY_SRC" --check-upgrade-config --config "$CONFIG_DIR/logfalcon.toml"
-  mkdir -p /run/logfalcon
-  exec 9>/run/logfalcon/transfer.lock
-  chown bbsyncer:bbsyncer /run/logfalcon/transfer.lock
-  flock -n 9 || { echo "Copy or shutdown is active; retry bootstrap when idle." >&2; exit 1; }
-  [[ ! -e /run/logfalcon/shutdown.pending ]] || { echo "Shutdown pending; retry after boot." >&2; exit 1; }
+bootstrap_install() {
+# Replaced by the transactional boot config service. Retire the legacy unit
+# before systemd reloads or restarts any services during the install.
+if [[ $UPGRADING -eq 1 && ( -e /etc/systemd/system/logfalcon-firstboot.service ||
+      -L /etc/systemd/system/logfalcon-firstboot.service ) ]]; then
+    systemctl disable --now logfalcon-firstboot.service
 fi
 
 ### --- 1. System packages --- ###
@@ -129,24 +135,25 @@ fi
 
 ### --- 3. Install Go binary --- ###
 echo "[3/8] Installing LogFalcon binary..."
-mkdir -p "$INSTALL_DIR"
-
-install -m 755 "$BINARY_SRC" "$INSTALL_DIR/logfalcon"
-
-# Config file
-mkdir -p "$CONFIG_DIR"
-if [[ ! -f "$CONFIG_DIR/logfalcon.toml" ]]; then
-  cp "$SCRIPT_DIR/config/logfalcon.toml" "$CONFIG_DIR/logfalcon.toml"
+# On upgrades the bootstrap guard has secured the existing directory.
+if [[ $UPGRADING -eq 0 ]]; then
+    [[ ! -L "$INSTALL_DIR" ]] || { echo "Installation directory must not be a symlink." >&2; exit 1; }
+    install -d -m 755 -o root -g root "$INSTALL_DIR"
 fi
-chown -R root:root "$INSTALL_DIR"
-chown -R bbsyncer:bbsyncer "$CONFIG_DIR"
-chmod 600 "$CONFIG_DIR/logfalcon.toml"
+
+install -T -m 755 -o root -g root "$BINARY_SRC" "$INSTALL_DIR/logfalcon"
+
+# Existing configuration and logs may be on an operator-managed filesystem.
+if [[ $UPGRADING -eq 0 ]]; then
+  mkdir -p "$CONFIG_DIR"
+  install -m 600 -o bbsyncer -g bbsyncer "$SCRIPT_DIR/config/logfalcon.toml" "$CONFIG_DIR/logfalcon.toml"
+fi
 
 ### --- 4. Log storage --- ###
 echo "[4/8] Setting up log storage directory..."
-mkdir -p "$LOG_DIR"
-chown bbsyncer:bbsyncer "$LOG_DIR"
-chmod 755 "$LOG_DIR"
+if [[ $UPGRADING -eq 0 ]]; then
+  install -d -m 755 -o bbsyncer -g bbsyncer "$LOG_DIR"
+fi
 
 # Optional: if a dedicated partition is available, mount it
 # Add to /etc/fstab:  /dev/sdXn  /mnt/logfalcon-logs  ext4  defaults,noatime  0  2
@@ -171,10 +178,7 @@ NETEOF
 systemctl enable systemd-networkd
 
 # hostapd config
-if [[ ! -f "$CONFIG_DIR/hostapd.conf" && -f /etc/hostapd/hostapd.conf ]]; then
-    cp -L /etc/hostapd/hostapd.conf "$CONFIG_DIR/hostapd.conf"
-fi
-if [[ ! -f "$CONFIG_DIR/hostapd.conf" ]]; then
+if [[ $UPGRADING -eq 0 ]]; then
 cat > /etc/logfalcon/hostapd.conf <<EOF
 interface=wlan0
 driver=nl80211
@@ -194,11 +198,12 @@ max_num_sta=8
 country_code=GB
 ieee80211d=1
 EOF
-fi
-
-# Allow bbsyncer (web server) to rewrite hostapd.conf for settings save
+# Allow bbsyncer to rewrite settings after publishing the fresh configuration.
 chown bbsyncer:bbsyncer /etc/logfalcon/hostapd.conf
 chmod 600 /etc/logfalcon/hostapd.conf
+touch "$CONFIG_DIR/identity.pending"
+chown bbsyncer:bbsyncer "$CONFIG_DIR"
+fi
 ln -sfn ../logfalcon/hostapd.conf /etc/hostapd/hostapd.conf
 
 # Enable hostapd
@@ -215,7 +220,8 @@ EOF
 cat > /etc/dnsmasq.d/logfalcon.conf <<EOF
 # logfalcon: DHCP + captive portal DNS
 interface=wlan0
-bind-interfaces
+# Follow the AP address as networkd adds it, including after a restart.
+bind-dynamic
 dhcp-range=$HOTSPOT_DHCP_START,$HOTSPOT_DHCP_END,24h
 dhcp-option=option:router,$HOTSPOT_IP
 log-dhcp
@@ -261,8 +267,8 @@ ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev
 update_config=1
 EOF
 fi
-if [[ -f /etc/default/crda ]] && ! grep -q '^REGDOMAIN=' /etc/default/crda; then
-    echo "REGDOMAIN=$(sed -n 's/^country_code=//p' /etc/logfalcon/hostapd.conf)" >> /etc/default/crda
+if [[ $UPGRADING -eq 0 && -f /etc/default/crda ]] && ! grep -q '^REGDOMAIN=' /etc/default/crda; then
+    echo "REGDOMAIN=GB" >> /etc/default/crda
 fi
 
 systemctl mask wpa_supplicant.service 2>/dev/null || true
@@ -286,33 +292,28 @@ cp "$SCRIPT_DIR/system/logfalcon-wifi-init.service" /etc/systemd/system/
 for unit in logfalcon-runtime.service logfalcon-diagnostics.service logfalcon-diagnostics-export.service logfalcon-diagnostics-export.timer logfalcon-shutdown.service; do
   install -m 644 "$SCRIPT_DIR/system/$unit" /etc/systemd/system/
 done
-install -m 755 "$SCRIPT_DIR/system/wifi-init.sh" "$INSTALL_DIR/wifi-init.sh"
+install -T -m 755 -o root -g root "$SCRIPT_DIR/system/wifi-init.sh" "$INSTALL_DIR/wifi-init.sh"
 mkdir -p /etc/systemd/journald.conf.d /var/log/journal
 install -m 644 "$SCRIPT_DIR/system/journald.conf" /etc/systemd/journald.conf.d/logfalcon.conf
 
 # Boot LED heartbeat script
-install -m 755 "$SCRIPT_DIR/system/logfalcon-boot-led.sh" "$INSTALL_DIR/boot-led.sh"
-
-if [[ $UPGRADING -eq 0 ]]; then touch "$CONFIG_DIR/identity.pending"; fi
+install -T -m 755 -o root -g root "$SCRIPT_DIR/system/logfalcon-boot-led.sh" "$INSTALL_DIR/boot-led.sh"
 
 # Offline updater: isolated inbox, root-owned journal, executable and trust store.
-install -m 755 "$INSTALL_DIR/logfalcon" "$INSTALL_DIR/updater"
-install -d -m 755 /var/lib/logfalcon-update /var/lib/logfalcon-update/state /usr/share/logfalcon/update-keys
-install -d -m 770 /var/lib/logfalcon-update/inbox
-chown bbsyncer:bbsyncer /var/lib/logfalcon-update/inbox
-install -m 644 "$SCRIPT_DIR/system/logfalcon-update.service" "$SCRIPT_DIR/system/logfalcon-update.path" /etc/systemd/system/
-if [[ -d "$SCRIPT_DIR/update-keys" ]]; then
-  for key in "$SCRIPT_DIR"/update-keys/*.pub; do
-    [[ -f "$key" ]] && install -m 644 "$key" /usr/share/logfalcon/update-keys/
-  done
+install -T -m 755 -o root -g root "$INSTALL_DIR/logfalcon" "$INSTALL_DIR/updater"
+if compgen -G '/usr/share/logfalcon/update-keys/field-*.pub' >/dev/null; then
+  echo "WARNING: Existing field update trust is preserved. Use a fresh release image for release-only trust." >&2
 fi
+install -d -m 755 /var/lib/logfalcon-update /var/lib/logfalcon-update/state /usr/share/logfalcon/update-keys
+install -d -m 770 -o bbsyncer -g bbsyncer /var/lib/logfalcon-update/inbox
+install -m 644 "$SCRIPT_DIR/system/logfalcon-update.service" "$SCRIPT_DIR/system/logfalcon-update.path" /etc/systemd/system/
+install -m 644 "${release_keys[@]}" /usr/share/logfalcon/update-keys/
 systemctl daemon-reload
 systemctl enable logfalcon-update.service logfalcon-update.path
 systemctl start logfalcon-update.path
 
 # Config-apply script (boot-time SSID/password applicator)
-cp "$SCRIPT_DIR/system/config-apply.sh" "$INSTALL_DIR/config-apply.sh"
-chmod +x "$INSTALL_DIR/config-apply.sh"
+install -T -m 755 -o root -g root "$SCRIPT_DIR/system/config-apply.sh" "$INSTALL_DIR/config-apply.sh"
 mkdir -p /var/lib/logfalcon
 cp "$SCRIPT_DIR/system/logfalcon-config-apply.service" /etc/systemd/system/
 
@@ -368,3 +369,15 @@ echo "To view logs: connect to the '$SSID' Wi-Fi network."
 echo ""
 echo "Check sync service status:  journalctl -u logfalcon@ttyACM0 -f"
 echo "Check web server status:    journalctl -u logfalcon-web -f"
+}
+
+if [[ $UPGRADING -eq 1 ]]; then
+    [[ -x "$INSTALL_DIR/logfalcon" ]] || { echo "Legacy runtime has no recoverable Go binary; use the documented migration/recovery route." >&2; exit 1; }
+    # The guard starts Bash with both appliance locks inherited. Passing the
+    # parsed function also supports running the release installer via stdin.
+    bootstrap_script=$(declare -p INSTALL_DIR CONFIG_DIR LOG_DIR SSID WIFI_PASSWORD HOTSPOT_IP HOTSPOT_DHCP_START HOTSPOT_DHCP_END UPGRADING SCRIPT_DIR BINARY_SRC release_keys; declare -f bootstrap_install)
+    "$BINARY_SRC" --bootstrap-upgrade --config "$CONFIG_DIR/logfalcon.toml" -- \
+        "$BASH" -euo pipefail -c "$bootstrap_script"$'\nbootstrap_install'
+else
+    bootstrap_install
+fi

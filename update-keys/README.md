@@ -1,11 +1,15 @@
-Only public Ed25519 keys (lowercase hex, 32 bytes, named KEY_ID.pub) belong here.
-Production private keys and seeds must never enter this repository.
+# Offline update trust
 
-Images built with field-2026.pub trust field updates signed on the maintainer's
-Mac. A pilot can upload a newer matching-ABI .lfu over Wi-Fi on first boot.
-The source and release installers also provision the keys in this directory.
+Store only public Ed25519 keys here, as 32 bytes in lowercase hexadecimal.
+Keep private keys and signing seeds outside this repository.
 
-Release signing requires a committed public key and the matching GitHub Actions
-secret and key ID. See the [signing instructions](../docs/OFFLINE_UPDATES.md#maintainer-signing-setup).
-The optional rotation.json is an array of public, signed delegation certificates;
-retain the cumulative chain for appliances that skip intermediate releases.
+* Release public keys use `release-*.pub` in this directory. Fresh images,
+  release assets and both installers select these keys.
+* Field public keys live under `field/` and use `field-*.pub`. The maintainer
+  tool requires explicit `-profile field` to select that trust store.
+* Each store may have its own cumulative public rotation.json. Review the public
+  key fingerprints, tests, installer and image checks together during rotation.
+
+Existing installations can still trust both signers. Read the
+[trust and migration notes](../docs/OFFLINE_UPDATES.md#release-and-field-trust)
+before upgrading a field card.

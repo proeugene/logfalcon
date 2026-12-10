@@ -103,13 +103,14 @@ func RenderIndex(p IndexParams) string {
     <div class="progress-numbers"><strong id="progress-number">%d%%</strong><span id="progress-meta">%s</span></div>
     <div class="track"><div id="progress-fill" class="fill" role="progressbar" aria-label="Copy progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="%d" style="width:%d%%"></div></div>
   </div>
-  <a id="hero-action" class="btn primary" href="%s"%s>%s</a>
+  <div class="session-actions"><a id="hero-action" class="btn primary" href="%s"%s>%s</a>
+  <a id="hero-explorer" class="btn secondary"%s>Use Blackbox Viewer</a></div>
   <span id="keep-connected" class="badge"%s>Keep controller connected</span>
   %s
   <ol class="steps" id="copy-steps" aria-label="Transfer stages">%s</ol>
 </section>`,
 		esc(view.Tone), esc(view.Label), esc(view.Title), esc(view.Body),
-		hidden, pct, progressHint, pct, pct, esc(view.ActionHref), actionHidden, esc(view.ActionLabel), keepHidden, capturePanelHTML(p.Capture), steps.String())
+		hidden, pct, progressHint, pct, pct, esc(view.ActionHref), actionHidden, esc(view.ActionLabel), explorerAttrs(view.ExplorerHref), keepHidden, capturePanelHTML(p.Capture), steps.String())
 	body += `<div class="warning-card" id="transfer-warning" role="status"` + func() string {
 		if p.Status.Warning == "" {
 			return " hidden"
@@ -117,7 +118,7 @@ func RenderIndex(p IndexParams) string {
 		return ""
 	}() + `>` + esc(p.Status.Warning) + `</div>`
 	body += p.StorageWarningHTML
-	body += `<div class="dashboard-grid"><section id="saved-logs" aria-labelledby="logs-title"><div class="section-heading"><h2 id="logs-title">Saved recordings</h2><button class="text-link secondary" id="refresh-sessions" type="button" aria-label="Refresh saved recordings">` + icon("file") + `Refresh list</button></div><details class="recording-guidance"><summary>About these recordings</summary><p class="field-note">Each copy may contain several flights. Times show when it was collected. Copies can overlap if controller data is retained.</p><ol class="field-note"><li>Download its .bbl file to your phone or computer.</li><li>Open Betaflight App’s Blackbox Viewer and load the file.</li><li>Use your notes to find the test you want to review.</li></ol><p class="field-note">Saved-copy checks do not confirm that a recording is complete, decodable or useful for diagnosis. <a href="https://app.betaflight.com/" target="_blank" rel="noopener noreferrer">Open Betaflight App ↗</a> (internet access or prior installation may be needed). Downloads are not opened or uploaded there automatically.</p></details><p id="list-result" class="field-hint" role="status" hidden></p><form id="export-form" method="post" action="/download-selected" target="export-frame"><input type="hidden" name="csrf_token" value="` + esc(p.CSRFToken) + `"><div class="selection-bar"><label class="select-all"><input type="checkbox" id="select-all"> Select all</label><button id="export-button" class="primary" disabled>Download selected (0)</button></div><p id="export-result" class="field-hint" role="status" hidden></p></form><iframe id="export-frame" name="export-frame" title="Download response" hidden></iframe><div id="saved-sessions">` + p.SessionsHTML + `</div></section><aside class="aside-stack" aria-label="Appliance information">`
+	body += `<div class="dashboard-grid"><section id="saved-logs" aria-labelledby="logs-title"><div class="section-heading"><h2 id="logs-title">Saved recordings</h2><button class="text-link secondary" id="refresh-sessions" type="button" aria-label="Refresh saved recordings">` + icon("file") + `Refresh list</button></div><details class="recording-guidance"><summary>About these recordings</summary><p class="field-note">Each copy may contain several flights. Times show when it was collected. Copies can overlap if controller data is retained.</p><ol class="field-note"><li>Download its .bbl file to your phone or computer.</li><li>Open Betaflight App’s Blackbox Viewer and load the file.</li><li>Use your notes to find the test you want to review.</li></ol><p class="field-note">Saved-copy checks do not confirm that a recording is complete, decodable or useful for diagnosis. <a href="https://app.betaflight.com/" target="_blank" rel="noopener noreferrer">Open Betaflight App ↗</a> (internet access or prior installation may be needed). Downloads are not opened or uploaded there automatically.</p></details><p id="list-result" class="field-hint" role="status" hidden></p><form id="export-form" method="post" action="/download-selected" target="export-frame"><input type="hidden" name="csrf_token" value="` + esc(p.CSRFToken) + `"><div class="selection-bar"><label class="select-all"><input type="checkbox" id="select-all"> Select page</label><button id="export-button" class="primary" disabled>Download selected (0)</button></div><p id="export-result" class="field-hint" role="status" hidden></p></form><iframe id="export-frame" name="export-frame" title="Download response" hidden></iframe><div id="saved-sessions">` + p.SessionsHTML + `</div></section><aside class="aside-stack" aria-label="Appliance information">`
 	body += fmt.Sprintf(`<section class="panel side-panel disk-info"><span class="eyebrow">%s Appliance storage</span><div class="storage-number">%.1f <small>GB free</small></div><div class="disk-bar-track"><div class="disk-bar-fill" style="width:%d%%"></div></div><p class="storage-info">%.1f GB used</p></section>`, icon("storage"), p.FreeGB, boundedPercent(p.Pct), p.UsedGB)
 	body += `<section class="panel side-panel"><span class="eyebrow">` + icon("wifi") + ` Your appliance</span><h3>` + esc(device) + `</h3><a class="text-link" href="/settings">Wi-Fi settings ` + icon("arrow") + `</a></section><details class="panel side-panel help-card" id="connection-help"><summary>Connection &amp; download help</summary><ol><li>Join your appliance’s Wi-Fi and open <a href="http://192.168.4.1">http://192.168.4.1</a>. Stay connected if your phone reports no internet.</li><li>Connect the controller to the USB / OTG data port. The other port powers the Pi.</li><li>Wait for completion, download the .bbl file and open it in the Betaflight App’s Blackbox Viewer.</li><li>Leave automatic erase and storage cleanup off to keep recordings on both the controller and the Pi.</li></ol></details><section class="side-panel"><div class="side-links"><a href="/software">Software update ↗</a><details><summary>Transfer details</summary><p id="transfer-status" class="technical" role="status">` + esc(p.Status.Message) + `</p></details></div></section></aside></div>`
 	jsonViews, _ := json.Marshal(statusPresentations)
@@ -152,7 +153,7 @@ function applyStatus(s){
  const capture=s.capture||{};
  byId('capture-panel').hidden=!capture.Summary;
  setText('capture-summary',[capture.Summary,capture.Channels].filter(Boolean).join(' '));
- for(const [id,href] of [['capture-details',capture.DetailsHref],['capture-reference',capture.ReferenceHref]]){
+ for(const [id,href] of [['hero-explorer',v.ExplorerHref],['capture-details',capture.DetailsHref],['capture-reference',capture.ReferenceHref]]){
   const link=byId(id);link.hidden=!href;
   if(href)link.setAttribute('href',href);else link.removeAttribute('href');
  }
@@ -182,29 +183,41 @@ async function refreshSessions(manual=false){
  if(manual){byId('list-result').hidden=false;setText('list-result','Saved logs are up to date.')}
 }
 async function refreshSessionList(){
- const fresh=document.createElement('div');fresh.innerHTML=await readDashboard('/sessions/fragment',15000);
+ const fresh=document.createElement('div');fresh.innerHTML=await readDashboard('/sessions/fragment'+location.search,15000);
  const selected=new Set(Array.from(document.querySelectorAll('.recording-select:checked'),el=>el.value));
  let container=byId('session-list');
  if(!container){container=document.createElement('div');container.id='session-list';container.className='session-list';byId('saved-sessions').append(container)}
  const oldCards=Array.from(container.querySelectorAll('.session-card'));
  const incoming=Array.from(fresh.querySelectorAll('.session-card'));
+ const nextIDs=new Set(incoming.map(card=>card.dataset.session));
+ const existing=new Map(oldCards.map(card=>[card.dataset.session,card]));
+ byId('recording-pages')?.remove();
+ const pages=fresh.querySelector('#recording-pages');if(pages)byId('saved-sessions').append(pages);
  for(const old of oldCards){
-  if(!incoming.some(card=>card.dataset.session===old.dataset.session)&&!old.contains(document.activeElement)&&!old.querySelector('[data-delete-busy]'))old.remove();
+  if(!nextIDs.has(old.dataset.session)&&!old.contains(document.activeElement)&&!old.querySelector('[data-delete-busy]'))old.remove();
  }
- for(const card of incoming.reverse()){
-  const old=oldCards.find(c=>c.dataset.session===card.dataset.session);
-  if(!old)container.prepend(card);
-  else if(old.dataset.revision!==card.dataset.revision&&!old.contains(document.activeElement)){
-   card.querySelector('.session-details').open=old.querySelector('.session-details').open;old.replaceWith(card);
+ let previous=null;
+ for(const card of incoming){
+  const old=existing.get(card.dataset.session);
+  let current=old||card;
+  if(!old){
+   if(previous)previous.after(card);else container.prepend(card);
   }
+  else if(old.dataset.revision!==card.dataset.revision&&!old.contains(document.activeElement)){
+   card.querySelector('.session-details').open=old.querySelector('.session-details').open;old.replaceWith(card);current=card;
+  }
+  previous=current;
  }
  container.querySelectorAll('.recording-select').forEach(el=>el.checked=selected.has(el.value));updateSelection();
+ if(container.querySelectorAll('.recording-select:checked:not(:disabled)').length<selected.size){
+  byId('export-result').hidden=false;setText('export-result','Some selections left this page. Check the selected recordings before downloading.');
+ }
  if(container.querySelector('.session-card'))byId('saved-sessions').querySelector('.empty-state')?.remove();
  else if(!byId('saved-sessions').querySelector('.empty-state')){const empty=fresh.querySelector('.empty-state');if(empty)byId('saved-sessions').prepend(empty);}
  byId('list-result').hidden=true;
 }
 async function updateStatus(){
- if(polling)return;polling=true;
+ if(polling||document.hidden)return;polling=true;
  try{
   const s=JSON.parse(await readDashboard('/status',6000));applyStatus(s);
   if(s.state==='complete'&&completedTransfer!==s.transfer_id&&!listRefresh&&!document.querySelector('[data-delete-busy]')){
@@ -225,7 +238,7 @@ document.addEventListener('click',async e=>{
  btn.disabled=true;btn.dataset.deleteBusy='true';btn.textContent='Deleting…';
  try{
   const r=await fetch('/sessions/'+btn.dataset.deleteSession,{method:'DELETE',headers:{'X-CSRF-Token':csrfToken}});
-  if(r.status===409)throw new Error('This recording is in use. Wait for the transfer to finish before deleting it.');
+  if(r.status===409)throw new Error('This recording is in use, incomplete or contains unexpected files. Its files were preserved.');
   if(!r.ok)throw new Error(r.status===403?'This page expired. Reload before trying again.':'Deletion is unconfirmed. Check your connection.');
   const result=await r.json();if(!result.deleted)throw new Error('Deletion is unconfirmed.');
   location.reload();
@@ -249,6 +262,7 @@ byId('export-frame').addEventListener('load',()=>{
  try{const text=byId('export-frame').contentDocument.body.textContent;if(!text)return;const result=JSON.parse(text);if(result.error){byId('export-result').hidden=false;setText('export-result',result.error);}}catch{}
 });
 updateSelection();applyStatus(initialStatus);setInterval(updateStatus,2000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)updateStatus()});
 
 `
 
@@ -337,6 +351,9 @@ func RenderSettings(p SettingsParams) string {
 		intro = ""
 	}
 	body := pageIntro("WI-FI & APPLIANCE", title, intro)
+	if !p.Setup {
+		body += `<p><a class="text-link" href="/diagnostics">Appliance diagnostics ` + icon("arrow") + `</a></p>`
+	}
 	body += p.MsgHTML + p.WarningHTML
 	body += `<div class="form-layout"><section class="panel form-panel" aria-labelledby="wifi-title"><h2 id="wifi-title">Wi-Fi settings</h2>`
 	if p.Setup {

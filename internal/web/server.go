@@ -1,7 +1,6 @@
 package web
 
 import (
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -30,6 +29,9 @@ import (
 const (
 	sessionsCacheTTL       = 10 * time.Second
 	sseInterval            = 2 * time.Second
+	sseMaxClients          = 8
+	sseMaxDuration         = 2 * time.Minute
+	sseWriteTimeout        = 10 * time.Second
 	defaultHotspotPassword = "fpvpilot"
 	hostapdConf            = "/etc/logfalcon/hostapd.conf"
 	logfalconTOML          = "/etc/logfalcon/logfalcon.toml"
@@ -49,10 +51,8 @@ var brandFiles embed.FS
 // captivePortalPaths maps each OS network probe path to the exact response it
 // expects when the network has working internet access. Returning these "success"
 // responses prevents iOS/Android/Windows from marking the network as "no internet"
-// and routing all app traffic over cellular instead of Wi-Fi. Since dnsmasq
-// resolves ALL DNS to 192.168.4.1, every URL the user types in a browser lands
-// on our server — the catch-all GET / handler serves the dashboard for anything
-// not explicitly registered.
+// and routing all app traffic over cellular instead of Wi-Fi. Hotspot DNS can
+// resolve these probe hosts to the Pi, so the exact paths also accept those hosts.
 //
 // Without this fix: iOS says "internet not available", silently switches to
 // cellular data, and no URLs work while connected to the hotspot.
@@ -74,6 +74,7 @@ var captivePortalPaths = map[string]struct {
 
 // Server is the LogFalcon HTTP server.
 type Server struct {
+	preview                                              bool
 	Version, BuildCommit                                 string
 	updateInbox, updateStateDir, updateKeyDir, updateABI string
 	hotspotPath                                          string
@@ -81,13 +82,18 @@ type Server struct {
 	restartHotspot                                       func() error
 	storagePath                                          string
 	config                                               *config.Config
+	hostname                                             string
+	eventClients                                         chan struct{}
 	csrfToken                                            string
 	mux                                                  *http.ServeMux
 	startedAt                                            time.Time
 	sessionsCache                                        struct {
-		mu   gosync.Mutex
-		data []*storage.Session
-		ts   time.Time
+		mu         gosync.Mutex
+		data       []*storage.Session
+		ts         time.Time
+		count      int
+		countedAt  time.Time
+		collection string
 	}
 	activeRequests   int
 	shutdown         func() error
@@ -100,15 +106,29 @@ type Server struct {
 
 // NewServer creates a configured Server with all routes registered.
 func NewServer(storagePath string, cfg *config.Config) *Server {
+	return newServer(storagePath, cfg, logfalconTOML, hostapdConf, false)
+}
+
+// NewPreviewServer serves recordings from an isolated simulator. It registers
+// no settings, update, deletion, health or annotation mutation routes.
+func NewPreviewServer(storagePath string, cfg *config.Config, configPath, hotspotPath string) *Server {
+	return newServer(storagePath, cfg, configPath, hotspotPath, true)
+}
+
+func newServer(storagePath string, cfg *config.Config, configPath, hotspotPath string, preview bool) *Server {
 	token := make([]byte, 18)
 	if _, err := rand.Read(token); err != nil {
 		slog.Error("failed to generate CSRF token", "error", err)
 		return nil
 	}
 
+	hostname, _ := os.Hostname()
 	s := &Server{
-		hotspotPath:    hostapdConf,
-		configPath:     logfalconTOML,
+		hostname:       strings.ToLower(strings.TrimSuffix(hostname, ".")),
+		eventClients:   make(chan struct{}, sseMaxClients),
+		preview:        preview,
+		hotspotPath:    hotspotPath,
+		configPath:     configPath,
 		restartHotspot: restartHotspot,
 		storagePath:    storagePath,
 		config:         cfg,
@@ -123,7 +143,6 @@ func NewServer(storagePath string, cfg *config.Config) *Server {
 		},
 	}
 
-	s.configureUpdates()
 	for _, name := range []string{"assets/logfalcon-mark.svg", "favicon.svg"} {
 		s.mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "public, max-age=3600")
@@ -134,15 +153,27 @@ func NewServer(storagePath string, cfg *config.Config) *Server {
 	s.mux.HandleFunc("GET /sessions", s.handleSessions)
 	s.mux.HandleFunc("GET /status", s.handleStatus)
 	s.mux.HandleFunc("GET /events", s.handleSSE)
-	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /download/", s.handleDownload)
 	s.mux.HandleFunc("POST /download-selected", s.handleExport)
-	s.mux.HandleFunc("DELETE /sessions/", s.handleDeleteSession)
 	s.mux.HandleFunc("GET /sessions/fragment", s.handleSessionsFragment)
+	s.mux.HandleFunc("GET /recording", s.handleRecordingGet)
+	s.mux.HandleFunc("GET /library", s.handleLibrary)
+	s.mux.HandleFunc("GET /recording/health", s.handleRecordingHealth)
+	s.mux.HandleFunc("GET /recording/explorer", s.handleExplorer)
+	s.mux.HandleFunc("GET /recording/extract", s.handleExtract)
+	s.mux.HandleFunc("POST /recording/selected", s.handleExtractSelected)
+	if preview {
+		return s
+	}
+	s.mux.HandleFunc("POST /library/favourite", s.handleFavourite)
+	s.configureUpdates()
+	s.mux.HandleFunc("GET /health", s.handleHealth)
+	s.mux.HandleFunc("GET /diagnostics", s.handleDiagnostics)
+	s.mux.HandleFunc("GET /diagnostics/report", s.handleSupportReport)
+	s.mux.HandleFunc("DELETE /sessions/", s.handleDeleteSession)
 	s.mux.HandleFunc("GET /software", s.handleSoftware)
 	s.mux.HandleFunc("POST /software", s.handleSoftwarePost)
 	s.mux.HandleFunc("GET /software/status", s.handleUpdateStatus)
-	s.mux.HandleFunc("GET /recording", s.handleRecordingGet)
 	s.mux.HandleFunc("POST /recording", s.handleRecordingPost)
 	s.mux.HandleFunc("POST /recording/controller", s.handleControllerPost)
 	s.mux.HandleFunc("GET /settings", s.handleSettingsGet)
@@ -183,12 +214,13 @@ func (s *Server) ListenAndServe(addr string) error {
 	}
 	slog.Info("starting web server", "addr", addr)
 	srv := &http.Server{
-		Addr:           addr,
-		Handler:        s,
-		ReadTimeout:    120 * time.Second,
-		WriteTimeout:   180 * time.Second,
-		IdleTimeout:    120 * time.Second,
-		MaxHeaderBytes: 1 << 20, // 1 MB
+		Addr:              addr,
+		Handler:           s,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       120 * time.Second,
+		WriteTimeout:      180 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
 	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -203,7 +235,21 @@ func (s *Server) ListenAndServe(addr string) error {
 // ServeHTTP records meaningful actions, excluding probes, polling and query strings.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.URL.Path == "/" || r.URL.Path == "/settings" || r.URL.Path == "/software" || r.URL.Path == "/download-selected" || strings.HasPrefix(r.URL.Path, "/recording") || strings.HasPrefix(r.URL.Path, "/download/") || (r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/sessions/")) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.preview {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	} else {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
+	}
+	_, captiveProbe := captivePortalPaths[r.URL.Path]
+	exemptProbe := captiveProbe && !s.preview && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+	if !exemptProbe && !allowDashboardHost(r.Host, s.hostname) {
+		http.Error(w, "Use the LogFalcon dashboard address.", http.StatusMisdirectedRequest)
+		return
+	}
+	if r.URL.Path == "/" || r.URL.Path == "/diagnostics" || r.URL.Path == "/diagnostics/report" || r.URL.Path == "/library" || r.URL.Path == "/library/favourite" || r.URL.Path == "/settings" || r.URL.Path == "/software" || r.URL.Path == "/download-selected" || strings.HasPrefix(r.URL.Path, "/recording") || strings.HasPrefix(r.URL.Path, "/download/") || (r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/sessions/")) {
 		s.lastActivityLock.Lock()
 		s.activeRequests++
 		s.lastActivity = time.Now()
@@ -240,9 +286,10 @@ func (w *actionResponse) Write(b []byte) (int, error) {
 
 // ---------- session cache ----------
 
-func (s *Server) getSessions() []*storage.Session {
+func (s *Server) getSessions(status lfSync.Status) []*storage.Session {
 	s.sessionsCache.mu.Lock()
 	defer s.sessionsCache.mu.Unlock()
+	s.observeSavedCollection(status)
 
 	if time.Since(s.sessionsCache.ts) > sessionsCacheTTL {
 		sessions, err := storage.ListSessions(s.storagePath)
@@ -252,14 +299,47 @@ func (s *Server) getSessions() []*storage.Session {
 		}
 		s.sessionsCache.data = sessions
 		s.sessionsCache.ts = time.Now()
+		s.sessionsCache.count, s.sessionsCache.countedAt = len(sessions), s.sessionsCache.ts
 	}
 	return s.sessionsCache.data
+}
+
+// Health probes only need a count. Do not retain all sessions, headers and
+// pilot notes on a Pi just to answer an updater readiness probe.
+func (s *Server) sessionCount(status lfSync.Status) int {
+	c := &s.sessionsCache
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.observeSavedCollection(status)
+	if time.Since(c.countedAt) > sessionsCacheTTL {
+		n, err := storage.CountSessions(s.storagePath)
+		if err != nil {
+			slog.Warn("counting sessions", "error", err)
+			return 0
+		}
+		c.count, c.countedAt = n, time.Now()
+	}
+	return c.count
+}
+
+// The collector publishes outside this process. Refresh the shared caches once
+// per newly observed saved transfer. The caller holds the session-cache lock.
+func (s *Server) observeSavedCollection(status lfSync.Status) {
+	c := &s.sessionsCache
+	if !status.Terminal() || (status.SavedCopy == nil && status.State != "complete") ||
+		status.TransferID == "" || status.TransferID == c.collection {
+		return
+	}
+	c.collection = status.TransferID
+	c.ts = time.Time{}
+	c.countedAt = time.Time{}
 }
 
 func (s *Server) invalidateSessionsCache() {
 	s.sessionsCache.mu.Lock()
 	defer s.sessionsCache.mu.Unlock()
 	s.sessionsCache.ts = time.Time{}
+	s.sessionsCache.countedAt = time.Time{}
 }
 
 // ---------- route handlers ----------
@@ -274,11 +354,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/settings", http.StatusSeeOther)
 		return
 	}
-	sessions := s.getSessions()
+	sessionsHTML, err := s.recordingsPage(r)
+	if err != nil {
+		s.sendError(w, r, http.StatusServiceUnavailable, "Unable to read saved recordings.")
+		return
+	}
 
 	var usedGB, freeGB float64
 	var freeMB float64
-	usedGB, freeGB, err := util.UsedAndFreeGB(s.storagePath)
+	usedGB, freeGB, err = util.UsedAndFreeGB(s.storagePath)
 	if err != nil {
 		slog.Warn("disk stats", "error", err)
 	}
@@ -290,10 +374,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		pct = int(usedGB / totalGB * 100)
 	}
 
-	sessionsHTML := RenderSessions(sessions)
-
 	storageWarningHTML := ""
-	if readHostapdConfigAt(s.hotspotPath)["wpa_passphrase"] == defaultHotspotPassword {
+	hostapd := readHostapdConfigAt(s.hotspotPath)
+	if hostapd["wpa_passphrase"] == defaultHotspotPassword {
 		storageWarningHTML = `<p class="warning-card">Temporary default Wi-Fi password in use. <a href="/settings">Change it in Settings</a>.</p>`
 	}
 	if freeMB < float64(s.config.MinFreeSpaceMB) {
@@ -310,7 +393,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	status := lfSync.ReadStatus(s.config.StatusPath)
 	body := RenderIndex(IndexParams{
 		Version:            s.Version,
-		DeviceName:         readHostapdConfigAt(s.hotspotPath)["ssid"],
+		DeviceName:         hostapd["ssid"],
 		UsedGB:             usedGB,
 		FreeGB:             freeGB,
 		Pct:                pct,
@@ -324,11 +407,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSessionsFragment(w http.ResponseWriter, r *http.Request) {
-	s.invalidateSessionsCache()
-	s.sendHTML(w, r, 200, RenderSessions(s.getSessions()))
+	body, err := s.recordingsPage(r)
+	if err != nil {
+		s.sendError(w, r, http.StatusServiceUnavailable, "Unable to read saved recordings.")
+		return
+	}
+	s.sendHTML(w, r, http.StatusOK, body)
 }
 func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
-	sessions := s.getSessions()
+	sessions := s.getSessions(lfSync.ReadStatus(s.config.StatusPath))
 	if sessions == nil {
 		sessions = []*storage.Session{}
 	}
@@ -361,14 +448,35 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		select {
+		case s.eventClients <- struct{}{}:
+			defer func() { <-s.eventClients }()
+		default:
+			w.Header().Set("Retry-After", strconv.Itoa(int(sseInterval.Seconds())))
+			http.Error(w, "All event streams are in use.", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), sseMaxDuration)
+	defer cancel()
+	expires, _ := ctx.Deadline()
 	controller := http.NewResponseController(w)
 	ticker := time.NewTicker(sseInterval)
 	defer ticker.Stop()
 	for {
-		if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		writeDeadline := time.Now().Add(sseWriteTimeout)
+		if expires.Before(writeDeadline) {
+			writeDeadline = expires
+		}
+		if err := controller.SetWriteDeadline(writeDeadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return
 		}
 		data, err := json.Marshal(lfSync.ReadStatus(s.config.StatusPath))
@@ -382,7 +490,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
@@ -391,7 +499,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	status := lfSync.ReadStatus(s.config.StatusPath)
-	sessions := s.getSessions()
+	count := s.sessionCount(status)
 
 	var usedGB, freeGB float64
 	usedGB, freeGB, err := util.UsedAndFreeGB(s.storagePath)
@@ -426,7 +534,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			"message":  status.Message,
 			"progress": status.Progress,
 		},
-		"session_count": len(sessions),
+		"session_count": count,
 		"storage": map[string]any{
 			"used_gb":                  round2(usedGB),
 			"free_gb":                  round2(freeGB),
@@ -503,6 +611,10 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := strings.TrimPrefix(r.URL.Path, "/sessions/")
 	if err := storage.DeleteSession(s.storagePath, sessionID); err != nil {
+		if errors.Is(err, storage.ErrUnpublishedSession) {
+			s.sendError(w, r, http.StatusConflict, "Incomplete or unrecognized recording. Files were preserved.")
+			return
+		}
 		if errors.Is(err, storage.ErrSessionBusy) {
 			s.sendError(w, r, http.StatusConflict, "This recording is in use. Wait for the transfer to finish before deleting it.")
 			return
@@ -523,14 +635,20 @@ func (s *Server) handleSettingsGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSettingsPost(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	if err := r.ParseForm(); err != nil {
+	if r.URL.RawQuery != "" || r.ParseForm() != nil {
 		s.sendHTML(w, r, http.StatusBadRequest, s.renderSettingsPage("Invalid form data.", true))
 		return
 	}
+	for _, values := range r.PostForm {
+		if len(values) > 1 {
+			s.sendHTML(w, r, http.StatusBadRequest, s.renderSettingsPage("Specify each setting once.", true))
+			return
+		}
+	}
 
-	csrfToken := r.FormValue("csrf_token")
-	ssid := r.FormValue("ssid")
-	password := r.FormValue("password")
+	csrfToken := r.PostForm.Get("csrf_token")
+	ssid := r.PostForm.Get("ssid")
+	password := r.PostForm.Get("password")
 
 	if csrfToken != s.csrfToken {
 		s.sendHTML(w, r, http.StatusForbidden,
@@ -538,7 +656,7 @@ func (s *Server) handleSettingsPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.FormValue("skip") == "1" {
+	if r.PostForm.Get("skip") == "1" {
 		m := settings.Manager{Hostapd: s.hotspotPath, Config: s.configPath, Restart: s.restartHotspot}
 		if err := m.Apply(settings.Values{SetupCompleted: true}); err != nil {
 			s.sendError(w, r, 500, "Could not save setup choice.")
@@ -557,13 +675,13 @@ func (s *Server) handleSettingsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	m := settings.Manager{Hostapd: s.hotspotPath, Config: s.configPath, Restart: s.restartHotspot}
-	if err := m.Apply(settings.Values{SSID: ssid, Password: password, Country: r.FormValue("country"), SetupCompleted: true}); err != nil {
+	if err := m.Apply(settings.Values{SSID: ssid, Password: password, Country: r.PostForm.Get("country"), SetupCompleted: true}); err != nil {
 		slog.Warn("settings transaction failed", "error", err)
 		s.sendHTML(w, r, http.StatusInternalServerError, s.renderSettingsPage("Settings could not be applied. Recovery will be retried before another change; check diagnostics.", true))
 		return
 	}
 	msg := fmt.Sprintf("Settings saved for hotspot %s. Wi-Fi restarted; reconnect using the new settings.", ssid)
-	slog.Info("hotspot settings updated", "ssid", ssid, "client", r.RemoteAddr)
+	slog.Info("hotspot settings updated", "client", r.RemoteAddr)
 	s.sendHTML(w, r, http.StatusOK, s.renderSettingsPage(msg, false))
 }
 
@@ -611,18 +729,10 @@ func (s *Server) renderSettingsPage(message string, isError bool) string {
 // ---------- response helpers ----------
 
 func (s *Server) sendBody(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		w.Header().Set("Content-Type", contentType)
+	w.Header().Add("Vary", "Accept-Encoding")
+	if acceptsGzip(r.Header.Values("Accept-Encoding")) {
+		body = gzipBody(body)
 		w.Header().Set("Content-Encoding", "gzip")
-		w.WriteHeader(status)
-		gz := gzip.NewWriter(w)
-		if _, err := gz.Write(body); err != nil {
-			slog.Warn("gzip write error", "error", err)
-		}
-		if err := gz.Close(); err != nil {
-			slog.Warn("gzip close failed", "error", err)
-		}
-		return
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
@@ -633,6 +743,9 @@ func (s *Server) sendBody(w http.ResponseWriter, r *http.Request, status int, co
 }
 
 func (s *Server) sendHTML(w http.ResponseWriter, r *http.Request, status int, body string) {
+	if s.preview {
+		body = previewPage(body)
+	}
 	s.sendBody(w, r, status, "text/html; charset=utf-8", []byte(body))
 }
 

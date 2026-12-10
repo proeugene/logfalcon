@@ -35,7 +35,13 @@ prepare_pigen() {
 printf '%s\n' 'Acquire::http::Pipeline-Depth "0";' 'Acquire::Retries "3";' > "${ROOTFS_DIR}/etc/apt/apt.conf.d/99-logfalcon-build-downloads"
 APT_OPTIONS
     cat >> "$1/export-image/05-finalise/01-run.sh" <<'APT_CLEANUP'
+# The final export has finished installing userconf-pi. Drop regenerable
+# package indexes only here, never from the reusable stage2 base or host.
+[[ -n ${ROOTFS_DIR:-} && ${ROOTFS_DIR} != / && -d ${ROOTFS_DIR}/etc/apt/apt.conf.d ]] || exit 1
 rm -f "${ROOTFS_DIR}/etc/apt/apt.conf.d/99-logfalcon-build-downloads"
+if [[ -d ${ROOTFS_DIR}/var/lib/apt/lists ]]; then
+    find "${ROOTFS_DIR}/var/lib/apt/lists" -maxdepth 1 -type f ! -name lock -delete
+fi
 APT_CLEANUP
 }
 

@@ -12,8 +12,10 @@ import (
 
 // Pilot annotations are kept separate from transfer evidence.
 type RecordingAnnotation struct {
-	Title string `json:"title"`
-	Notes string `json:"notes"`
+	Title     string `json:"title"`
+	Outing    string `json:"outing,omitempty"`
+	Favourite bool   `json:"favourite,omitempty"`
+	Notes     string `json:"notes"`
 }
 
 type ControllerAnnotation struct {
@@ -33,6 +35,9 @@ func validAnnotationText(s string, limit int, multiline bool) bool {
 }
 
 func (a RecordingAnnotation) Validate() error {
+	if !validAnnotationText(a.Outing, 80, false) {
+		return fmt.Errorf("use a flying session name up to 80 characters without control characters")
+	}
 	if !validAnnotationText(a.Title, 120, false) || !validAnnotationText(a.Notes, 2000, true) {
 		return fmt.Errorf("use a title up to 120 characters and notes up to 2,000 characters; control characters are not allowed")
 	}
@@ -112,14 +117,32 @@ func ReadRecordingAnnotation(path, id string) (RecordingAnnotation, error) {
 	return a, err
 }
 func SaveRecordingAnnotation(path, id string, a RecordingAnnotation) error {
-	if err := a.Validate(); err != nil {
-		return err
-	}
+	return updateRecordingAnnotation(path, id, func(old *RecordingAnnotation) {
+		old.Title, old.Notes, old.Outing = a.Title, a.Notes, a.Outing
+	})
+}
+
+// SetFavourite updates just the star, preserving concurrent edits to pilot notes.
+func SetFavourite(path, id string, favourite bool) error {
+	return updateRecordingAnnotation(path, id, func(old *RecordingAnnotation) { old.Favourite = favourite })
+}
+
+func updateRecordingAnnotation(path, id string, update func(*RecordingAnnotation)) error {
 	root, err := SessionRoot(path, id)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	// Serialize replacement with deletion, including its final directory removal.
+	lock, err := lockSessionDirectory(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	var manifest Manifest
+	if err := readCaptureJSON(root, ManifestFilename, 1<<20, &manifest); err != nil {
+		return err
+	}
 	var old RecordingAnnotation
 	if err = readAnnotation(root, "pilot-notes.json", &old); err != nil {
 		return err
@@ -127,7 +150,15 @@ func SaveRecordingAnnotation(path, id string, a RecordingAnnotation) error {
 	if err = old.Validate(); err != nil {
 		return err
 	}
-	return atomicJSONWrite(root, "pilot-notes.json", a)
+	before := old
+	update(&old)
+	if err = old.Validate(); err != nil {
+		return err
+	}
+	if old == before {
+		return nil
+	}
+	return atomicJSONWrite(root, "pilot-notes.json", old)
 }
 func ReadControllerAnnotation(path, id string) (ControllerAnnotation, error) {
 	var a ControllerAnnotation
@@ -151,12 +182,21 @@ func SaveControllerAnnotation(path, id string, a ControllerAnnotation) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	// Serialize the comparison and replacement across all of this controller’s sessions.
+	lock, err := lockSessionDirectory(root)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	var old ControllerAnnotation
 	if err = readAnnotation(root, "pilot-controller.json", &old); err != nil {
 		return err
 	}
 	if err = old.Validate(); err != nil {
 		return err
+	}
+	if old == a {
+		return nil
 	}
 	return atomicJSONWrite(root, "pilot-controller.json", a)
 }

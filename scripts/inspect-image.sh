@@ -326,18 +326,52 @@ ls /mnt/root/etc/systemd/system/multi-user.target.wants/ 2>/dev/null | sort | se
 hdr "Potential issues summary"
 
 ISSUES=0
+# Fresh-image access and update trust checks
+keys=/mnt/root/usr/share/logfalcon/update-keys
+if [[ ! -f "$keys/release-2026.pub" || -L "$keys/release-2026.pub" ]]; then
+  err "Release trust root missing"
+  ISSUES=$((ISSUES+1))
+fi
+for installed in "$keys"/*.pub; do
+  name=${installed##*/}
+  if [[ ! $name =~ ^release-[A-Za-z0-9_-]+\.pub$ || -L "$installed" || ! -f "$installed" ]] ||
+     ! awk 'NR!=1 || length!=64 || /[^0-9a-f]/ {bad=1} END {exit (bad || NR!=1)}' "$installed"; then
+    err "Unexpected or malformed update key"
+    ISSUES=$((ISSUES+1))
+  fi
+done
 if [[ ${LOGFALCON_IMAGE_CONTAINER:-} == 1 ]]; then
-  for key in /work/src/update-keys/*.pub; do
-    [[ -f "$key" ]] || continue
-    installed="/mnt/root/usr/share/logfalcon/update-keys/${key##*/}"
-    if cmp -s "$key" "$installed"; then
-      ok "Installed update key matches source: ${key##*/}"
-    else
-      err "Installed update key missing or differs: ${key##*/}"
+  for key in /work/src/update-keys/release-*.pub "$keys"/*.pub; do
+    name=${key##*/}
+    if ! cmp -s "/work/src/update-keys/$name" "$keys/$name"; then
+      err "Installed release key set differs from source"
       ISSUES=$((ISSUES+1))
     fi
   done
 fi
+if [[ -e /mnt/boot/ssh || -e /mnt/boot/ssh.txt || -e /mnt/boot/userconf ]] ||
+   ! awk 'END {exit (NR != 1)}' /mnt/boot/userconf.txt ||
+   ! grep -Eq '^pi:\$6\$[./0-9a-zA-Z]{1,16}\$[./0-9a-zA-Z]{86}$' /mnt/boot/userconf.txt ||
+   ! awk -F: '$1=="root" || $1=="pi" { if ($2 ~ /^[!*]/) locked[$1]=1 } END {exit !(locked["root"] && locked["pi"])}' /mnt/root/etc/shadow; then
+  err "Unsafe first-boot credential or SSH configuration"
+  ISSUES=$((ISSUES+1))
+fi
+if [[ -f /mnt/boot/userconf.txt ]]; then
+  salt=$(cut -d '$' -f3 /mnt/boot/userconf.txt)
+  if [[ ! "$salt" =~ ^[./0-9a-zA-Z]{1,16}$ ]] ||
+     ! known=$(openssl passwd -6 -salt "$salt" logfalcon) ||
+     grep -Fxq "pi:$known" /mnt/boot/userconf.txt; then
+    err "Could not exclude the historical administrator password"
+    ISSUES=$((ISSUES+1))
+  fi
+fi
+for svc in ssh.service sshd.service ssh.socket; do
+  if systemctl --root=/mnt/root is-enabled "$svc" &>/dev/null; then
+    err "Unexpected SSH enablement ($svc)"
+    ISSUES=$((ISSUES+1))
+  fi
+done
+# End fresh-image access checks
 if [ -z "$BINARY" ] || [ -z "$TOML" ]; then
   err "CRITICAL: application binary or configuration missing"
   ISSUES=$((ISSUES+1))
@@ -424,7 +458,7 @@ docker run --rm --privileged \
   -v "$INNER_SCRIPT:/inner.sh:ro" \
   debian:bookworm-slim bash -euo pipefail -c \
   'apt-get update -qq >/dev/null &&
-   apt-get install -y -qq --no-install-recommends fdisk mount python3 systemd >/dev/null &&
+   apt-get install -y -qq --no-install-recommends fdisk mount python3 systemd openssl >/dev/null &&
    bash -euo pipefail /inner.sh /logfalcon.img'
 fi
 

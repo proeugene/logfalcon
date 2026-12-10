@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestSelectedRecordingsZIP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	notes := storage.RecordingAnnotation{Title: "Props <test>", Notes: "Line one\n第二次"}
+	notes := storage.RecordingAnnotation{Title: "Props <test>", Outing: "Morning practice", Notes: "Line one\n第二次"}
 	if err := storage.SaveRecordingAnnotation(root, id, notes); err != nil {
 		t.Fatal(err)
 	}
@@ -166,4 +167,49 @@ func TestSelectedZIPAbortsBrokenResponse(t *testing.T) {
 		}
 	}()
 	s.ServeHTTP(&brokenDownload{header: make(http.Header)}, r)
+}
+
+func TestExportBoundsConcurrentDownloadsAndRetainedManifests(t *testing.T) {
+	s, root, id := annotationFixture(t)
+	form := url.Values{"csrf_token": {s.csrfToken}, "session": {id}}
+	r := httptest.NewRequest("POST", "/download-selected", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := &checkingDownload{httptest.NewRecorder(), func() {
+		busy := annotationRequest(s, "/download-selected", form)
+		if busy.Code != 503 || busy.Header().Get("Retry-After") == "" {
+			t.Errorf("overlapping export: %d", busy.Code)
+		}
+	}}
+	s.ServeHTTP(w, r)
+	if w.check != nil || w.Code != 200 {
+		t.Fatal("first export did not finish")
+	}
+	// Legacy manifests can individually fit the reader's limit but together
+	// consume much of a Pi Zero's RAM. Reject before sending a ZIP header.
+	raw, err := os.ReadFile(filepath.Join(root, id, storage.ManifestFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, bytes.Repeat([]byte(" "), (1<<20)-len(raw))...)
+	for i := range maxExportManifestBytes / (1 << 20) {
+		other := id + strconv.Itoa(i)
+		if err := os.Mkdir(filepath.Join(root, other), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, other, storage.ManifestFilename), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, other, storage.RawFlashFilename), []byte("bbl"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		form.Add("session", other)
+	}
+	got := annotationRequest(s, "/download-selected", form)
+	if got.Code != 413 || got.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("oversized selection returned %d", got.Code)
+	}
+	form.Set("session", id)
+	if got := annotationRequest(s, "/download-selected", form); got.Code != 200 {
+		t.Fatalf("retry failed: %d", got.Code)
+	}
 }

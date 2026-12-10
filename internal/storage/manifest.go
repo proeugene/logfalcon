@@ -5,15 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/proeugene/logfalcon/internal/jsoncheck"
 	"github.com/proeugene/logfalcon/internal/util"
 )
 
@@ -24,11 +28,13 @@ const (
 
 // FCInfo mirrors fc.FCInfo to avoid circular imports.
 type FCInfo struct {
-	APIMajor       int
-	APIMinor       int
-	Variant        string // "BTFL" or "INAV"
-	UID            string // hex string
-	BlackboxDevice int
+	FlashTotalBytes uint32
+	APIMajor        int
+	APIMinor        int
+	Variant         string // "BTFL" or "INAV"
+	UID             string // hex string
+	FirmwareVersion string
+	BlackboxDevice  int
 }
 
 // Manifest describes a single download session persisted as manifest.json.
@@ -44,12 +50,24 @@ type Manifest struct {
 	Recordings             []RecordingHeader  `json:"recordings,omitempty"`
 }
 
+// Reject ambiguous JSON before using its fields to report controller outcomes.
+type checkedManifest struct{ Manifest }
+
+func (m *checkedManifest) UnmarshalJSON(data []byte) error {
+	if !jsoncheck.Unique(data) || string(data) == "null" {
+		return ErrUnpublishedSession
+	}
+	return json.Unmarshal(data, &m.Manifest)
+}
+
 // ManifestFC holds flight-controller metadata inside a manifest.
 type ManifestFC struct {
-	Variant        string `json:"variant"`
-	UID            string `json:"uid"`
-	APIVersion     string `json:"api_version"`
-	BlackboxDevice int    `json:"blackbox_device"`
+	FlashTotalBytes FlashCapacity `json:"flash_total_bytes,omitempty"`
+	Variant         string        `json:"variant"`
+	UID             string        `json:"uid"`
+	APIVersion      string        `json:"api_version"`
+	FirmwareVersion string        `json:"firmware_version,omitempty"`
+	BlackboxDevice  int           `json:"blackbox_device"`
 }
 
 // ManifestFile holds file metadata inside a manifest.
@@ -171,10 +189,12 @@ func WriteManifest(storagePath, dir string, info *FCInfo, sha256hex string, used
 		Version:    1,
 		CreatedUTC: time.Now().UTC().Format(time.RFC3339),
 		FC: ManifestFC{
-			Variant:        info.Variant,
-			UID:            info.UID,
-			APIVersion:     fmt.Sprintf("%d.%d", info.APIMajor, info.APIMinor),
-			BlackboxDevice: info.BlackboxDevice,
+			FlashTotalBytes: FlashCapacity(info.FlashTotalBytes),
+			Variant:         info.Variant,
+			FirmwareVersion: info.FirmwareVersion,
+			UID:             info.UID,
+			APIVersion:      fmt.Sprintf("%d.%d", info.APIMajor, info.APIMinor),
+			BlackboxDevice:  info.BlackboxDevice,
 		},
 		File: ManifestFile{
 			Name:   RawFlashFilename,
@@ -209,13 +229,9 @@ func UpdateManifestErase(storagePath, dir string, eraseCompleted bool, timing ma
 		return err
 	}
 	defer func() { _ = session.Close() }()
-	data, err := session.ReadFile(ManifestFilename)
-	if err != nil {
+	var m checkedManifest
+	if err := readCaptureJSON(session, ManifestFilename, 1<<20, &m); err != nil {
 		return fmt.Errorf("read manifest: %w", err)
-	}
-	var m Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
-		return fmt.Errorf("decode manifest: %w", err)
 	}
 	m.ControllerDataRetained = false
 	m.EraseAttempted = true
@@ -226,117 +242,264 @@ func UpdateManifestErase(storagePath, dir string, eraseCompleted bool, timing ma
 	return atomicJSONWrite(session, ManifestFilename, m)
 }
 
-// ListSessions returns all sessions under root, newest first.
-func ListSessions(root string) ([]*Session, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("read root dir: %w", err)
+// CountSessions uses the same definition as ListSessions (a readable manifest,
+// even when raw data or notes are unavailable). No ordering or file checks are
+// needed. Only one directory batch and one decoded manifest are live at once.
+func CountSessions(path string) (int, error) {
+	root, err := os.OpenRoot(path)
+	if os.IsNotExist(err) {
+		return 0, nil
 	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+	count := 0
+	err = visitDirectories(root, func(fc string) {
+		controller, err := root.OpenRoot(fc)
+		if err != nil {
+			return
+		}
+		defer func() { _ = controller.Close() }()
+		_ = visitDirectories(controller, func(dir string) {
+			if _, err := ReadManifest(path, fc+"/"+dir); err == nil {
+				count++
+			}
+		})
+	})
+	return count, err
+}
 
-	var sessions []*Session
-	for _, fcEntry := range entries {
-		if !fcEntry.IsDir() {
+func visitDirectories(root *os.Root, visit func(string)) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	for {
+		entries, err := d.ReadDir(64)
+		for _, entry := range entries {
+			if entry.IsDir() {
+				visit(entry.Name())
+			}
+		}
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// ListSessions returns all sessions for cleanup and the legacy JSON API.
+func ListSessions(root string) ([]*Session, error) {
+	rows, _, err := ListSessionsPage(root, "", false, 0)
+	return rows, err
+}
+
+// ListSessionsPage orders directory names first and opens metadata only until
+// the page and one lookahead are filled. The exclusive anchor need not still
+// exist. It is compared as data and never opened as a path.
+func ListSessionsPage(root, anchor string, newer bool, limit int) ([]*Session, bool, error) {
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read root dir: %w", err)
+	}
+	type candidate struct{ fc, name string }
+	var candidates []candidate
+	for _, fc := range entries {
+		if !fc.IsDir() {
 			continue
 		}
-		fcDirName := fcEntry.Name()
-		fcDirPath := filepath.Join(root, fcDirName)
-		sessionEntries, err := os.ReadDir(fcDirPath)
+		dirs, err := os.ReadDir(filepath.Join(root, fc.Name()))
 		if err != nil {
 			continue
 		}
-		for _, sessEntry := range sessionEntries {
-			if !sessEntry.IsDir() {
-				continue
+		for _, d := range dirs {
+			if d.IsDir() {
+				candidates = append(candidates, candidate{fc.Name(), d.Name()})
 			}
-			sessDirName := sessEntry.Name()
-			sessDirPath := filepath.Join(fcDirPath, sessDirName)
-			manifest, err := OpenSessionFile(root, fmt.Sprintf("%s/%s", fcDirName, sessDirName), ManifestFilename)
-			if err != nil {
-				continue
-			}
-			data, err := io.ReadAll(io.LimitReader(manifest, 1024*1024))
-			_ = manifest.Close()
-			if err != nil {
-				continue
-			}
-			var m Manifest
-			if err := json.Unmarshal(data, &m); err != nil {
-				continue // skip corrupted manifests
-			}
-			bblPath := filepath.Join(sessDirPath, RawFlashFilename)
-			var bblPtr *string
-			if f, err := OpenSessionFile(root, fmt.Sprintf("%s/%s", fcDirName, sessDirName), RawFlashFilename); err == nil {
-				if st, err := f.Stat(); err == nil && st.Size() == m.File.Bytes {
-					bblPtr = &bblPath
-				}
-				_ = f.Close()
-			}
-			id := fmt.Sprintf("%s/%s", fcDirName, sessDirName)
-			notes, notesErr := ReadRecordingAnnotation(root, id)
-			controller, controllerErr := ReadControllerAnnotation(root, id)
-			if notesErr != nil {
-				notes = RecordingAnnotation{}
-			}
-			if controllerErr != nil {
-				controller = ControllerAnnotation{}
-			}
-			sessions = append(sessions, &Session{
-				Annotation:            notes,
-				Nickname:              controller.Nickname,
-				AnnotationUnavailable: notesErr != nil || controllerErr != nil,
-				SessionID:             fmt.Sprintf("%s/%s", fcDirName, sessDirName),
-				FCDir:                 fcDirName,
-				SessionDir:            sessDirName,
-				Path:                  sessDirPath,
-				BBLPath:               bblPtr,
-				Manifest:              &m,
-			})
 		}
 	}
-
-	// Sort newest first by session directory name (timestamp-based).
-	sort.Slice(sessions, func(i, j int) bool {
-		return sessions[i].SessionDir > sessions[j].SessionDir
-	})
-	return sessions, nil
+	// Newest timestamp first, then controller name for deterministic ties.
+	less := func(a, b candidate) bool { return a.name > b.name || a.name == b.name && a.fc < b.fc }
+	sort.Slice(candidates, func(i, j int) bool { return less(candidates[i], candidates[j]) })
+	if newer {
+		slices.Reverse(candidates)
+	}
+	fc, name, _ := strings.Cut(anchor, "/")
+	boundary := candidate{fc, name}
+	var rows []*Session
+	more := false
+	for _, c := range candidates {
+		if anchor != "" && ((newer && !less(c, boundary)) || (!newer && !less(boundary, c))) {
+			continue
+		}
+		row := loadSession(root, c.fc, c.name)
+		if row == nil {
+			continue
+		}
+		if limit > 0 && len(rows) == limit {
+			more = true
+			break
+		}
+		rows = append(rows, row)
+	}
+	if newer {
+		slices.Reverse(rows)
+	}
+	return rows, more, nil
 }
 
-// CleanupOldestSessions deletes oldest sessions until requiredFreeBytes is
-// available. Returns deleted session IDs.
+func loadSession(root, fcDirName, sessDirName string) *Session {
+	id := fcDirName + "/" + sessDirName
+	sessDirPath := filepath.Join(root, fcDirName, sessDirName)
+	session, err := SessionRoot(root, id)
+	if err != nil {
+		return nil
+	}
+	var m Manifest
+	err = readCaptureJSON(session, ManifestFilename, 1<<20, &m)
+	_ = session.Close()
+	if err != nil {
+		return nil
+	}
+	bblPath := filepath.Join(sessDirPath, RawFlashFilename)
+	var bblPtr *string
+	if f, err := OpenSessionFile(root, id, RawFlashFilename); err == nil {
+		if st, err := f.Stat(); err == nil && st.Size() == m.File.Bytes {
+			bblPtr = &bblPath
+		}
+		_ = f.Close()
+	}
+
+	notes, notesErr := ReadRecordingAnnotation(root, id)
+	controller, controllerErr := ReadControllerAnnotation(root, id)
+	if notesErr != nil {
+		notes = RecordingAnnotation{}
+	}
+	if controllerErr != nil {
+		controller = ControllerAnnotation{}
+	}
+	return &Session{
+		Annotation:            notes,
+		Nickname:              controller.Nickname,
+		AnnotationUnavailable: notesErr != nil || controllerErr != nil,
+		SessionID:             id,
+		FCDir:                 fcDirName,
+		SessionDir:            sessDirName,
+		Path:                  sessDirPath,
+		BBLPath:               bblPtr,
+		Manifest:              &m,
+	}
+}
+
+func (m *Manifest) publishedFor(fc string) bool {
+	return m.Version == 1 && m.File.Bytes > 0 && m.File.Name == RawFlashFilename && lowerHex(m.File.SHA256, sha256.Size) && fc == controllerDirectory(m.FC.Variant, m.FC.UID)
+}
+
+// CleanupOldestSessions deletes oldest eligible sessions only when their
+// estimated recoverable space can cover the reserve. Returns deleted IDs.
 func CleanupOldestSessions(root string, requiredFreeBytes int64) ([]string, error) {
+	return cleanupOldestSessions(root, requiredFreeBytes, util.FreeBytes)
+}
+
+func cleanupOldestSessions(root string, requiredFreeBytes int64, freeBytes func(string) (int64, error)) ([]string, error) {
 	if requiredFreeBytes <= 0 {
 		return nil, nil
 	}
+	readFree := func() (int64, error) {
+		free, err := freeBytes(root)
+		if err != nil {
+			return 0, fmt.Errorf("check free space: %w", err)
+		}
+		if free < 0 {
+			return 0, fmt.Errorf("invalid available storage space")
+		}
+		return free, nil
+	}
+	free, err := readFree()
+	if err != nil || free >= requiredFreeBytes {
+		return nil, err
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	device := uint64(info.Sys().(*syscall.Stat_t).Dev)
 	sessions, err := ListSessions(root)
 	if err != nil {
 		return nil, err
 	}
-	var deleted []string
-	for _, s := range slices.Backward(sessions) {
-		// Failed copies and unrelated directories may also live on this volume.
-		// ListSessions sets BBLPath only when the file matches the recorded length.
-		m := s.Manifest
-		if s.BBLPath == nil || m.Version != 1 || m.File.Bytes <= 0 || m.File.Name != RawFlashFilename ||
-			!lowerHex(m.File.SHA256, sha256.Size) || s.FCDir != controllerDirectory(m.FC.Variant, m.FC.UID) {
+	type candidate struct {
+		id    string
+		bytes int64
+	}
+	var candidates []candidate
+	var remaining int64
+	for _, session := range slices.Backward(sessions) {
+		if session.BBLPath == nil || !session.Manifest.publishedFor(session.FCDir) {
 			continue
 		}
-		free, err := util.FreeBytes(root)
-		if err != nil {
-			return deleted, fmt.Errorf("check free space: %w", err)
+		err := withReclaimableSession(root, session.SessionID, device, func(_, _ *os.Root, bytes int64) error {
+			if remaining > math.MaxInt64-bytes {
+				return fmt.Errorf("cleanup estimate exceeds supported range")
+			}
+			remaining += bytes
+			candidates = append(candidates, candidate{session.SessionID, bytes})
+			return nil
+		})
+		if err != nil && !cleanupCandidateUnavailable(err) {
+			return nil, fmt.Errorf("assess session %s: %w", session.SessionID, err)
 		}
-		if free >= requiredFreeBytes {
+	}
+
+	free, err = readFree()
+	if err != nil {
+		return nil, err
+	}
+	var deleted []string
+	for _, c := range candidates {
+		if free >= requiredFreeBytes || remaining < requiredFreeBytes-free {
 			break
 		}
-		if err := DeleteSession(root, s.SessionID); err != nil {
-			return deleted, fmt.Errorf("remove session %s: %w", s.SessionID, err)
+		remaining -= c.bytes
+		// Recheck eligibility under the same locks used to remove the session.
+		attemptedRemoval := false
+		err := withReclaimableSession(root, c.id, device, func(root, session *os.Root, bytes int64) error {
+			if c.bytes != bytes {
+				return ErrUnpublishedSession
+			}
+			attemptedRemoval = true
+			return removeSession(root, session, c.id)
+		})
+		if !attemptedRemoval && cleanupCandidateUnavailable(err) {
+			continue
 		}
-		// Leave the harmless empty parent; deletion never needs an unrooted path.
-		deleted = append(deleted, s.SessionID)
+		if err != nil {
+			return deleted, fmt.Errorf("remove session %s: %w", c.id, err)
+		}
+		deleted = append(deleted, c.id)
+		after, err := readFree()
+		if err != nil {
+			return deleted, err
+		}
+		// A snapshot, an untracked reader, or concurrent pressure can prevent
+		// deletion from freeing the expected blocks. Stop before losing more.
+		if after < requiredFreeBytes && after-free < c.bytes {
+			return deleted, fmt.Errorf("removed session %s without the expected increase in free space", c.id)
+		}
+		free = after
 	}
 	return deleted, nil
+}
+
+func cleanupCandidateUnavailable(err error) bool {
+	return errors.Is(err, ErrUnpublishedSession) || errors.Is(err, ErrSessionBusy) || errors.Is(err, os.ErrNotExist)
 }
 
 // RecordRetained records an explicit non-destructive outcome. Old manifests
@@ -347,12 +510,8 @@ func RecordRetained(storagePath, dir string) error {
 		return err
 	}
 	defer func() { _ = session.Close() }()
-	data, err := session.ReadFile(ManifestFilename)
-	if err != nil {
-		return err
-	}
-	var m Manifest
-	if err = json.Unmarshal(data, &m); err != nil {
+	var m checkedManifest
+	if err := readCaptureJSON(session, ManifestFilename, 1<<20, &m); err != nil {
 		return err
 	}
 	if m.EraseAttempted || m.EraseCompleted {
@@ -360,4 +519,17 @@ func RecordRetained(storagePath, dir string) error {
 	}
 	m.ControllerDataRetained = true
 	return atomicJSONWrite(session, ManifestFilename, m)
+}
+
+// FlashCapacity is the controller's pre-copy total in bytes. Zero is unknown.
+// Invalid optional metadata must not prevent reading a legacy manifest.
+type FlashCapacity uint32
+
+func (c *FlashCapacity) UnmarshalJSON(data []byte) error {
+	var total uint32
+	if err := json.Unmarshal(data, &total); err != nil {
+		total = 0
+	}
+	*c = FlashCapacity(total)
+	return nil
 }

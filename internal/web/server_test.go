@@ -23,6 +23,7 @@ func newTestServer(t *testing.T) (*Server, string) {
 	cfg.StoragePath = dir
 	cfg.StatusPath = filepath.Join(t.TempDir(), "status.json")
 	s := NewServer(dir, cfg)
+	s.hostname = "example.com"
 	// Ensure idle sync status for deterministic tests.
 	lfSync.SetStatus("idle", 0, "Ready for the next sync.")
 	return s, dir
@@ -179,11 +180,18 @@ func TestDeleteWithoutCSRF(t *testing.T) {
 func TestDeleteConflictsOnlyWithTheActiveSession(t *testing.T) {
 	s, root := newTestServer(t)
 	for _, session := range []string{"active", "earlier"} {
-		if err := os.MkdirAll(filepath.Join(root, "fc_test", session), 0755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, "fc_BTFL_uid-abc12345", session), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writer, err := storage.NewSessionWriter(root, filepath.Join(root, "fc_test", "active"))
+	earlier := filepath.Join(root, "fc_BTFL_uid-abc12345", "earlier")
+	if err := os.WriteFile(filepath.Join(earlier, storage.RawFlashFilename), []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.WriteManifest(root, earlier, &storage.FCInfo{Variant: "BTFL", UID: "abc12345"}, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3, false, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := storage.NewSessionWriter(root, filepath.Join(root, "fc_BTFL_uid-abc12345", "active"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +201,7 @@ func TestDeleteConflictsOnlyWithTheActiveSession(t *testing.T) {
 		want    int
 	}{{"active", http.StatusConflict}, {"earlier", http.StatusOK}} {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest("DELETE", "/sessions/fc_test/"+tc.session, nil)
+		r := httptest.NewRequest("DELETE", "/sessions/fc_BTFL_uid-abc12345/"+tc.session, nil)
 		r.Header.Set("X-CSRF-Token", s.csrfToken)
 		s.ServeHTTP(w, r)
 		if w.Code != tc.want {

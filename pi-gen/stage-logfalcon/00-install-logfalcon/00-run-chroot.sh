@@ -84,20 +84,12 @@ ln -sf /dev/null /etc/systemd/system/NetworkManager.service
 ln -sf /dev/null /etc/systemd/system/NetworkManager-wait-online.service
 ln -sf /dev/null /etc/systemd/system/ModemManager.service
 
-# userconfig.service — Bookworm first-boot credential setup.
-# This service reads /boot/firmware/userconf.txt and applies the username/password.
-# We DO want it to run — our 00-run.sh creates userconf.txt with the hashed
-# 'logfalcon' password. When the file exists, the service applies it silently
-# with no interactive prompt. The wizard only appears if userconf.txt is MISSING.
-# Do NOT mask this service: masking it prevents the password from ever being set,
-# locking the pi account and making SSH impossible.
-#
-# The export-image stage re-enables this via its userconf-pi package install,
-# which is fine — we want it to run exactly once on first boot.
-# (No action needed here — just let it run.)
-
-# Cleanup
-
+# Leave userconfig.service enabled to consume the boot partition credentials.
+# Lock both accounts even when restoring an older pi-gen base.
+passwd -l root
+passwd -l pi
+systemctl disable ssh.service
+if [ -f /lib/systemd/system/ssh.socket ]; then systemctl disable ssh.socket; fi
 
 # Identity is generated on the installed device, never in the shared image.
 touch /etc/logfalcon/identity.pending
@@ -106,11 +98,7 @@ install -m 755 /opt/logfalcon/logfalcon /opt/logfalcon/updater
 install -d -m 755 /var/lib/logfalcon-update /var/lib/logfalcon-update/state /usr/share/logfalcon/update-keys
 install -d -m 770 -o bbsyncer -g bbsyncer /var/lib/logfalcon-update/inbox
 install -m 644 "$REPO_DIR/system/logfalcon-update.service" "$REPO_DIR/system/logfalcon-update.path" /etc/systemd/system/
-if [ -d "$REPO_DIR/update-keys" ]; then
- for key in "$REPO_DIR"/update-keys/*.pub; do
-  [ -f "$key" ] && install -m 644 "$key" /usr/share/logfalcon/update-keys/
- done
-fi
+install -m 644 "$REPO_DIR"/update-keys/release-*.pub /usr/share/logfalcon/update-keys/
 systemctl enable logfalcon-update.service logfalcon-update.path
 
 rm -rf "$REPO_DIR"

@@ -2,13 +2,16 @@ package sync
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/proeugene/logfalcon/internal/config"
@@ -38,6 +41,8 @@ type wirePeer struct {
 	apiSilentFor int
 	variant      string
 	onFirstRead  func() error
+	flashTotal   func() uint32
+	uidLength    int
 	onErase      func()
 }
 
@@ -85,7 +90,11 @@ func (p *wirePeer) Write(b []byte) (int, error) {
 	case msp.MSPFCVersion:
 		payload = []byte{4, 5, 2}
 	case msp.MSPUID:
-		payload = bytes.Repeat([]byte{7}, 12)
+		length := 12
+		if p.uidLength != 0 {
+			length = p.uidLength
+		}
+		payload = bytes.Repeat([]byte{7}, length)
 	case msp.MSPBlackboxConfig:
 		payload = []byte{1, 1, 1, 1, 0, 0, 0}
 		if p.fault == "sd-card" {
@@ -98,7 +107,11 @@ func (p *wirePeer) Write(b []byte) (int, error) {
 			payload[0] = 2
 		}
 		binary.LittleEndian.PutUint32(payload[1:5], 16)
-		binary.LittleEndian.PutUint32(payload[5:9], 32*1024*1024)
+		total := uint32(32 * 1024 * 1024)
+		if p.flashTotal != nil {
+			total = p.flashTotal()
+		}
+		binary.LittleEndian.PutUint32(payload[5:9], total)
 		if p.eraseCount == 0 {
 			binary.LittleEndian.PutUint32(payload[9:13], uint32(len(p.data)))
 		}
@@ -187,6 +200,9 @@ func TestCompletionIdentifiesDurableCopy(t *testing.T) {
 			}
 			status := GetStatus()
 			saved := status.SavedCopy
+			if got := sessions[0].Manifest.FC.FlashTotalBytes; got != 32<<20 {
+				t.Fatalf("pre-copy flash capacity = %d", got)
+			}
 			if saved == nil || saved.SessionID != sessions[0].SessionID || saved.ControllerUID != sessions[0].Manifest.FC.UID || saved.Bytes != 65537 {
 				t.Fatalf("completion did not identify saved copy: %+v", status)
 			}
@@ -304,6 +320,9 @@ func TestRunTransferBoundaries(t *testing.T) {
 			if err != nil || len(sessions) != 1 {
 				t.Fatalf("sessions=%v err=%v", sessions, err)
 			}
+			if got := sessions[0].Manifest.FC.FirmwareVersion; got != "4.5.2" {
+				t.Fatalf("manifest firmware = %q", got)
+			}
 			got, err := os.ReadFile(*sessions[0].BBLPath)
 			if err != nil || !bytes.Equal(got, p.data) {
 				t.Fatal("copy did not match source", err)
@@ -383,6 +402,128 @@ func TestEraseSkipsFlashThatChangedDuringCopy(t *testing.T) {
 	manifest, err := storage.ReadManifest(o.Config.StoragePath, status.SavedCopy.SessionID)
 	if err != nil || manifest.EraseAttempted || manifest.EraseCompleted {
 		t.Fatalf("incorrect erase result in manifest: %+v, %v", manifest, err)
+	}
+}
+
+func TestInvalidFlashCapacityPreventsEmptyOrEraseSuccess(t *testing.T) {
+	const original = 32 * 1024 * 1024
+	for _, tc := range []struct {
+		name       string
+		size       int
+		total      uint32
+		changeAt   string
+		wantErases int
+		wantReason string
+	}{
+		{"zero capacity initially", 0, 0, "initial", 0, "flash_unsupported"},
+		{"zero capacity before erase", 4096, 0, "copy", 0, "erase_skipped"},
+		{"changed capacity before erase", 4096, original * 2, "copy", 0, "erase_skipped"},
+		{"zero capacity after erase", 4096, 0, "erase", 1, "erase_unconfirmed"},
+		{"changed capacity after erase", 4096, original * 2, "erase", 1, "erase_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o, p := transferFixture(t, tc.size, "")
+				o.Config.EraseAfterSync = true
+				o.Config.EraseTimeoutSec = 1
+				p.flashTotal = func() uint32 {
+					if tc.changeAt == "initial" || tc.changeAt == "copy" && p.requests > 0 || tc.changeAt == "erase" && p.eraseCount > 0 {
+						return tc.total
+					}
+					return original
+				}
+				result := o.Run("fake")
+				status := GetStatus()
+				if result != ResultError || p.eraseCount != tc.wantErases || status.ReasonCode != tc.wantReason {
+					t.Fatalf("result=%v erase commands=%d status=%+v", result, p.eraseCount, status)
+				}
+				if tc.size > 0 {
+					if status.SavedCopy == nil || status.SavedCopy.EraseCompleted || status.SavedCopy.EraseAttempted != (tc.wantErases > 0) {
+						t.Fatalf("incorrect saved copy status: %+v", status.SavedCopy)
+					}
+					manifest, err := storage.ReadManifest(o.Config.StoragePath, status.SavedCopy.SessionID)
+					if err != nil || manifest.EraseCompleted || manifest.EraseAttempted != (tc.wantErases > 0) {
+						t.Fatalf("incorrect saved copy manifest: %+v, %v", manifest, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestLargeUIDCannotInvalidateEraseStatus(t *testing.T) {
+	o, p := transferFixture(t, 4096, "")
+	o.Config.EraseAfterSync = true
+	p.uidLength = 9 * 1024
+	p.onErase = func() {
+		status := ReadStatus(o.Config.StatusPath)
+		if status.State != "erasing" || status.SavedCopy == nil ||
+			status.SavedCopy.ControllerUID != "unknown" || !status.SavedCopy.EraseAttempted {
+			t.Errorf("status at erase dispatch is invalid: %+v", status)
+		}
+	}
+	if result := o.Run("fake"); result != ResultSuccess || p.eraseCount != 1 || GetStatus().State != "complete" {
+		t.Fatalf("result=%v erase commands=%d status=%+v", result, p.eraseCount, GetStatus())
+	}
+}
+
+func TestStorageCleanupRequiresPublishedStatusAndFreshFreeSpace(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		breakStatus bool
+		wantCalls   int
+	}{
+		{"status write fails before cleanup", true, 1},
+		{"free-space recheck fails after preflight", false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, p := transferFixture(t, 4096, "")
+			o.Config.StoragePressureCleanup = true
+			o.Config.EraseAfterSync = true
+			info := &storage.FCInfo{Variant: "BTFL", UID: "070707070707070707070707"}
+			dir, err := storage.MakeSessionDir(o.Config.StoragePath, info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logPath := filepath.Join(dir, storage.RawFlashFilename)
+			if err := os.WriteFile(logPath, p.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			digest := fmt.Sprintf("%x", sha256.Sum256(p.data))
+			if err := storage.WriteManifest(o.Config.StoragePath, dir, info, digest, int64(len(p.data)), false, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			o.FreeMB = func(string) (float64, error) {
+				calls++
+				if calls > 1 {
+					return 0, errors.New("injected free-space recheck failure")
+				}
+				if tc.breakStatus {
+					if err := os.Remove(o.Config.StatusPath); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(o.Config.StatusPath, 0755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return 0, nil
+			}
+			result := o.Run("fake")
+			if result != ResultError || calls != tc.wantCalls || p.requests != 0 || p.eraseCount != 0 {
+				t.Fatalf("result=%v, free checks=%d, read commands=%d, erase commands=%d", result, calls, p.requests, p.eraseCount)
+			}
+			if tc.breakStatus {
+				if StatusError() == nil {
+					t.Fatal("failed cleanup status was not latched")
+				}
+			} else if status := GetStatus(); status.ReasonCode != "storage_failed" {
+				t.Fatalf("free-space check failure was misreported: %+v", status)
+			}
+			if _, err := os.Stat(logPath); err != nil {
+				t.Fatalf("saved log did not survive the storage check: %v", err)
+			}
+		})
 	}
 }
 
@@ -498,5 +639,53 @@ func TestStatusFailureAfterStartNeverErases(t *testing.T) {
 	}
 	if got := o.Run("fake"); got != ResultError || peer.eraseCount != 0 || StatusError() == nil {
 		t.Fatalf("result=%v erases=%d error=%v", got, peer.eraseCount, StatusError())
+	}
+}
+
+func TestChangedPublishedCopyPreventsErase(t *testing.T) {
+	for _, change := range []string{"truncated", "replaced", "manifest", "ambiguous"} {
+		t.Run(change, func(t *testing.T) {
+			o, p := transferFixture(t, 4096, "")
+			o.Config.EraseAfterSync = true
+			changed := false
+			p.flashTotal = func() uint32 {
+				if p.requests > 0 && !changed {
+					changed = true
+					dir := filepath.Join(o.Config.StoragePath, GetStatus().SavedCopy.SessionID)
+					raw := filepath.Join(dir, storage.RawFlashFilename)
+					manifest := filepath.Join(dir, storage.ManifestFilename)
+					switch change {
+					case "truncated":
+						if err := os.Truncate(raw, 1); err != nil {
+							t.Fatal(err)
+						}
+					case "replaced":
+						if err := os.Rename(raw, raw+".old"); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(raw, make([]byte, len(p.data)), 0600); err != nil {
+							t.Fatal(err)
+						}
+					case "manifest", "ambiguous":
+						data, err := os.ReadFile(manifest)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if change == "manifest" {
+							data = bytes.Replace(data, []byte(fmt.Sprintf("%x", sha256.Sum256(p.data))), bytes.Repeat([]byte("0"), 64), 1)
+						} else {
+							data = append([]byte(`{"VERSION":2,`), data[1:]...)
+						}
+						if err := os.WriteFile(manifest, data, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return 32 << 20
+			}
+			if got := o.Run("fake"); !changed || got != ResultError || p.eraseCount != 0 || GetStatus().ReasonCode != "storage_failed" {
+				t.Fatalf("changed=%t result=%v erase commands=%d status=%+v", changed, got, p.eraseCount, GetStatus())
+			}
+		})
 	}
 }

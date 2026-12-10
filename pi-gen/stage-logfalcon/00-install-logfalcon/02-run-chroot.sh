@@ -61,7 +61,8 @@ EOF
 # dnsmasq config
 cat > /etc/dnsmasq.d/logfalcon.conf <<EOF
 interface=wlan0
-bind-interfaces
+# Follow the AP address as networkd adds it, including after a restart.
+bind-dynamic
 dhcp-range=192.168.4.2,192.168.4.20,24h
 dhcp-option=option:router,${HOTSPOT_IP}
 log-dhcp
@@ -73,9 +74,8 @@ EOF
 
 grep -q "^no-resolv" /etc/dnsmasq.conf 2>/dev/null || echo "no-resolv" >> /etc/dnsmasq.conf
 
-# dnsmasq override: wait for wlan0 to be configured before starting.
-# Without this, dnsmasq races with systemd-networkd and fails to bind to
-# 192.168.4.1 because the interface isn't up yet.
+# Keep the radio and networkd ordering. Their startup alone does not
+# guarantee that the static address is already assigned.
 mkdir -p /etc/systemd/system/dnsmasq.service.d
 cat > /etc/systemd/system/dnsmasq.service.d/wait-for-wlan0.conf <<EOF
 [Unit]
@@ -85,6 +85,8 @@ Requires=sys-subsystem-net-devices-wlan0.device systemd-networkd.service logfalc
 Restart=on-failure
 RestartSec=3
 EOF
+
+dnsmasq --test
 
 # hostapd override: also ensure it starts after wlan0 device is ready.
 mkdir -p /etc/systemd/system/hostapd.service.d

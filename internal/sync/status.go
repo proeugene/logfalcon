@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/proeugene/logfalcon/internal/fc"
+	"github.com/proeugene/logfalcon/internal/jsoncheck"
 )
 
 // Status is the thread-safe sync status read by the web server.
@@ -51,6 +52,8 @@ type SavedCopy struct {
 	EraseAttempted         bool   `json:"erase_attempted"`
 	EraseCompleted         bool   `json:"erase_completed"`
 }
+
+const maxStatusSize = 16 * 1024
 
 var (
 	statusMu         sync.RWMutex
@@ -109,19 +112,42 @@ func BeginTransfer(port string) error {
 	return publishLocked(true)
 }
 
+func readStatusFile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected regular status file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStatusSize+1))
+	if err != nil || len(data) > maxStatusSize {
+		return nil, fmt.Errorf("unreadable or oversized status file")
+	}
+	return data, nil
+}
+
+// A rejected plug-in does not own the transfer lock. Invalidate only the
+// result it observed, never a concurrent collector's active status.
+func recordRejectedStart(path string) {
+	prior := ReadStatus(path)
+	if prior.State != "complete" && prior.State != "empty" {
+		return
+	}
+	if err := writeStatusFile(path+".rejected", []byte(prior.TransferID)); err != nil {
+		slog.Error("cannot invalidate prior transfer result", "error", err)
+	}
+}
+
 func ReadStatus(path string) Status {
 	unknown := Status{State: "unavailable", ReasonCode: "status_unavailable", Message: "Transfer status cannot be read; completion is not confirmed."}
-	f, err := os.Open(path)
+	data, err := readStatusFile(path)
 	if os.IsNotExist(err) {
 		return Status{State: "waiting", Message: "No transfer recorded this boot. Connect a controller."}
 	}
-	if err != nil {
-		return unknown
-	}
-	defer func() { _ = f.Close() }()
-	const maxStatusSize = 16 * 1024
-	data, err := io.ReadAll(io.LimitReader(f, maxStatusSize+1))
-	if err != nil || len(data) > maxStatusSize {
+	if err != nil || !jsoncheck.Unique(data) {
 		return unknown
 	}
 	var s Status
@@ -134,10 +160,21 @@ func ReadStatus(path string) Status {
 	if !s.Active() && !s.Terminal() && s.State != "idle" && s.State != "waiting" {
 		return unknown
 	}
-	if (s.State == "complete" || s.State == "empty") && (s.TransferID == "" || s.PID <= 0 || s.UpdatedUTC.IsZero()) {
-		return unknown
+	if s.State == "complete" || s.State == "empty" {
+		if s.TransferID == "" || s.PID <= 0 || s.UpdatedUTC.IsZero() {
+			return unknown
+		}
+		rejected, err := readStatusFile(path + ".rejected")
+		if err == nil && string(rejected) == s.TransferID {
+			return Status{State: "error", ReasonCode: "start_failed", Message: "The latest connection could not start a copy. Wait for other operations to finish and reconnect."}
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return unknown
+		}
 	}
 	if s.Active() {
+		// Freshness is measured from the last update, never from the start
+		// of a long copy. Allow the full 600s erase poll window plus margin.
 		if s.PID <= 0 || syscall.Kill(s.PID, 0) == syscall.ESRCH || time.Since(s.UpdatedUTC) > 11*time.Minute {
 			s.State, s.Message = "interrupted", "Copy process stopped or stopped updating; completion is not confirmed."
 			s.ReasonCode = "copy_interrupted"
@@ -152,6 +189,9 @@ func publishLocked(force bool) error {
 	}
 	currentStatus.UpdatedUTC = time.Now().UTC()
 	b, err := json.Marshal(currentStatus)
+	if err == nil && len(b) > maxStatusSize {
+		err = fmt.Errorf("encoded status exceeds %d bytes", maxStatusSize)
+	}
 	if err == nil {
 		err = os.MkdirAll(filepath.Dir(statusPath), 0755)
 	}
@@ -244,8 +284,14 @@ func setFailure(code, message string) {
 func setSavedCopy(saved SavedCopy) error {
 	statusMu.Lock()
 	defer statusMu.Unlock()
+	previous := currentStatus.SavedCopy
 	currentStatus.SavedCopy = &saved
-	return publishLocked(true)
+	if err := publishLocked(true); err != nil {
+		// Preserve the last published copy facts for any later error status.
+		currentStatus.SavedCopy = previous
+		return err
+	}
+	return nil
 }
 
 // setFCIdentity stores the FC identity fields after a successful handshake.

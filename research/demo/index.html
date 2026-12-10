@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blackbox copy simulator · LogFalcon</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<header>
+  <div class="wrap row">
+    <div class="brand"><img src="mark.svg" alt="" width="32" height="32">LogFalcon</div>
+    <span class="tag">Interactive demo</span>
+  </div>
+</header>
+<main class="wrap">
+  <h1>Blackbox copy simulator</h1>
+  <p class="intro">Explore how LogFalcon copies flight logs. Everything runs in your browser with synthetic data.</p>
+  <div class="layout">
+    <aside aria-label="Scenarios">
+      <label for="scenario">Choose a scenario</label>
+      <select id="scenario" disabled>
+        <option value="copy">First copy</option>
+        <option value="append">Added recording</option>
+        <option value="repeat">Same dump</option>
+        <option value="changed">Earlier bytes changed</option>
+        <option value="interrupted">Disconnected</option>
+        <option value="truncated">Missing log end</option>
+      </select>
+      <div id="choices" role="group" aria-label="Choose a scenario"></div>
+      <p class="hint">Each scenario uses its own example data. Animation speed is illustrative.</p>
+    </aside>
+    <div class="workspace">
+      <section id="transfer" class="panel" aria-label="Simulated transfer">
+        <div class="devices">
+          <svg viewBox="0 0 600 138" aria-hidden="true">
+            <defs>
+              <pattern id="pins" width="6" height="6" patternUnits="userSpaceOnUse">
+                <path stroke="#a1b5a5" stroke-width="2.5" d="M3 0v6"/>
+              </pattern>
+              <g id="hole"><circle r="7" fill="#adc391"/><circle r="4.4" fill="#101c19"/></g>
+              <g id="chip">
+                <rect x="-21" y="-27" width="42" height="54" fill="url(#pins)"/>
+                <rect x="-21" y="-27" width="42" height="54" fill="url(#pins)" transform="rotate(90)"/>
+                <rect x="-23" y="-23" width="46" height="46" rx="4" stroke="#597066" fill="#101a19"/>
+                <circle cx="-16" cy="-16" r="2" fill="#657069"/>
+              </g>
+              <g id="socket">
+                <rect x="-12" y="-16" width="24" height="32" rx="3" fill="#84948d"/>
+                <path d="M-6 -10h12v20H-6z" fill="#34443e"/>
+                <path d="M-10 -15v30M9 -15v30" stroke="#c7d3c8" stroke-width="3"/>
+              </g>
+              <pattern id="pads" width="10" height="10" patternUnits="userSpaceOnUse">
+                <circle cx="5" cy="5" r="3.4" fill="#baa776"/><circle cx="5" cy="5" r="1.7" fill="#14231f"/>
+              </pattern>
+            </defs>
+            <path d="M150 71H430" stroke="#43564d" stroke-width="10"/>
+            <path d="M150 71H430" stroke="#101c19" stroke-width="6"/>
+            <path class="flow" d="M150 71H430" stroke="currentColor" stroke-width="4" stroke-dasharray="8 9"/>
+            <g fill="#61776b" stroke="#92ab9c">
+              <rect x="160" y="59" width="27" height="24" rx="4"/>
+              <rect x="392" y="59" width="27" height="24" rx="4"/>
+            </g>
+            <g transform="translate(105 71)">
+              <rect x="-57" y="-55" width="114" height="114" rx="16" fill="#101715" stroke="#647f71"/>
+              <rect x="-57" y="-59" width="114" height="114" rx="16" fill="#263e36" stroke="#87a897" stroke-width="1.5"/>
+              <path fill="none" stroke="#5c8169" d="M-45 -22h11l16 16M-45 -14h8l15 15M-38 42v-9l29 -29M-28 42v-9l21 -21M30 -42v8L8 -12M21 -42v8L0 -13M44 30H33L15 12M44 24H35L15 4"/>
+              <use href="#hole" x="-43" y="-45"/><use href="#hole" x="43" y="-45"/>
+              <use href="#hole" x="-43" y="41"/><use href="#hole" x="43" y="41"/>
+              <rect x="-25" y="-53" width="50" height="10" fill="url(#pads)"/>
+              <rect x="-25" y="36" width="50" height="10" fill="url(#pads)"/>
+              <rect x="-53" y="-30" width="10" height="60" fill="url(#pads)"/>
+              <use href="#chip" transform="rotate(45) scale(.88)"/>
+              <use href="#socket" x="56"/>
+              <circle cx="39" cy="-25" r="3.5" fill="currentColor"/>
+            </g>
+            <g transform="translate(490 71)">
+              <rect x="-76" y="-48" width="152" height="100" rx="14" fill="#0b1512" stroke="#598a6b"/>
+              <rect x="-76" y="-52" width="152" height="100" rx="14" fill="#305743" stroke="#88aa8d" stroke-width="1.5"/>
+              <use href="#hole" x="-64" y="-40"/><use href="#hole" x="64" y="-40"/>
+              <use href="#hole" x="-64" y="36"/><use href="#hole" x="64" y="36"/>
+              <rect x="-50" y="-48" width="100" height="20" fill="url(#pads)"/>
+              <path fill="none" stroke="#689370" d="M-54 -13h29l14 14M-54 -7h28l14 14M-54 3h11l25 25M-53 9h8l25 25M16 -16h18l19 19M16 -10h17l19 19M15 27h17l15 -15"/>
+              <rect x="48" y="-22" width="34" height="46" rx="3" fill="#899990"/>
+              <rect x="57" y="-18" width="26" height="38" rx="2" fill="#1b2925"/>
+              <use href="#chip" transform="translate(-5 5)"/>
+              <image href="mark.svg" x="-21" y="-11" width="32" height="32"/>
+              <use href="#socket" x="-75"/>
+              <rect x="-47" y="31" width="12" height="6" rx="2" fill="currentColor"/>
+            </g>
+          </svg>
+          <div class="device-names"><span>Flight controller</span><span>LogFalcon</span></div>
+        </div>
+        <div class="status">
+          <div class="row">
+            <h2 id="state" role="status">Loading simulator…</h2>
+            <button id="run" disabled>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/></svg>
+              <span>Replay</span>
+            </button>
+          </div>
+          <progress id="progress" aria-label="Bytes read" value="0" max="1"></progress>
+          <div class="row metrics"><span id="bytes">Waiting for example data</span><span id="percent"></span></div>
+          <p id="message"></p>
+          <noscript>Enable JavaScript and WebAssembly to run this demo.</noscript>
+        </div>
+      </section>
+      <div id="results" hidden>
+        <section class="report" aria-labelledby="heading">
+          <div class="row">
+            <h2 id="heading">Recordings</h2>
+            <a id="download" hidden>
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+              Example .bbl
+            </a>
+          </div>
+          <div id="recordings"></div>
+          <p class="note" id="span-note">Observed span covers the sampled frames only. Flight duration is unknown.</p>
+        </section>
+        <section class="panel comparison">
+          <h2>Comparison with previous copy</h2>
+          <div id="comparison"></div>
+          <p id="explanation"></p>
+          <details>
+            <summary>Could LogFalcon read fewer bytes?</summary>
+            <p id="reuse"></p>
+          </details>
+        </section>
+      </div>
+    </div>
+  </div>
+</main>
+<script src="wasm_exec.js"></script>
+<script src="bridge.js"></script>
+<script src="demo.js"></script>
+</body>
+</html>

@@ -4,6 +4,280 @@ These changes are implemented in the source checkout. Automated tests use a fake
 MSP controller and temporary files. They do not establish Pi Wi-Fi, LED, serial,
 power-loss or image compatibility. Older release images may lack these changes.
 
+## 9 December 2026 hardening candidate
+
+These checks ran on `lenovo-ai` before the hardening changes were committed.
+The working tree included the Labs sources and changes beyond `bbfcf6a`.
+No candidate SD image was built.
+
+### Software checks
+
+- [x] **Copy and recovery.** Simulated controllers and temporary storage
+  cover impossible cleanup targets, busy files, unreadable status, interrupted
+  copies, inconsistent flash capacity and changes to saved evidence before
+  erase. A blocked connection invalidates the prior saved indication without
+  overwriting a live collector. Erase and cleanup remain off by default.
+- [x] **Settings and privacy.** Tests cover restart failure, pending undo,
+  ambiguous or linked markers, body-only submissions and redaction of escaped
+  credentials and clipped journal lines.
+- [x] **Updates.** Temporary keys and files exercise exact archive approval,
+  signature verification, rollback inventory checks and reboot confirmation.
+- [x] **Dashboard and exports.** Local Chromium passed synthetic download and
+  diagnostic checks at 320, 390, 480 and 1280 CSS pixels with scripts disabled
+  at 480. The 62,593-byte selection matched its slice of the 187,779-byte
+  original. A paced simulator transfer also produced a two-entry ZIP that
+  passed an independent archive integrity check.
+- [x] **Performance and architecture.** With 1,000 synthetic manifests on
+  Lenovo, a fragment request followed by a health check took 10.6 ms with
+  cache reuse versus 100.8 ms with forced eviction. These are medians of
+  three 20-iteration runs. Allocations were about 0.76 MB and 3.72 MB per
+  pair respectively. This models the previous eviction on the same code.
+  Pi timings remain unknown. The production dependency list excludes the
+  simulator, inspector and research packages. Go module verification passed.
+  Incremental copying and deduplication remain experiments.
+- [x] **Installer and packaging.** Linux fixtures cover preserved settings,
+  incomplete downloads, legacy directory permissions and image provenance.
+  They use temporary directories and stub machine operations.
+- [x] **Independent source review.** Regression cases cover stale status,
+  reboot reminders, incomplete rollback inventories, relative settings links,
+  legacy executable ownership and retirement of the old firstboot service.
+- [x] **Fuzzing.** Two 20-second runs completed 460,951 MSP executions and
+  515,578 recording analysis executions without a failure.
+- [x] **Final Lenovo checks.** Go 1.27.4 on Linux AMD64 passed the full
+  race suite with atomic coverage (78.3%), including installer integration.
+  Vet, golangci-lint 2.15.0 in default and Linux CGO-disabled modes, ShellCheck
+  and actionlint passed. Govulncheck 1.9.0 found no reachable vulnerabilities
+  on native Linux or ARM6. GO-2026-5024 was confined to an unused Windows
+  package in golang.org/x/sys. Native and Linux AMD64, ARM6 and ARM64 builds
+  passed. All stripped binaries were below 10 MiB. ARM6 was 9,568,416 bytes.
+
+### Remaining acceptance work
+
+- [ ] Run the root-only worker and service-account lock test and verify the
+  ownership change from a legacy service account to root. Lenovo ran as UID
+  1000 and exercised the mode repair and same-user ownership change only.
+- [ ] Build and inspect an exact SD image. The Docker preflight stopped
+  because this container lacks Docker. Verify the source revision, build
+  identity, package inventory and checksums. Retain the image digest.
+- [ ] Follow the [physical checklist](#physical-acceptance--exact-image-required)
+  separately on Pi Zero W and Zero 2 W. Include hotspot reconnection, captive
+  probes, blocked-start LED state, USB and power interruption, a second copy
+  and real Blackbox Viewer playback. Measure memory, timing and power.
+- [ ] On spare cards test a legacy upgrade, interrupted update recovery and
+  reboot confirmation. Check credentials, country, settings, logs and version.
+- [ ] Record feedback from one independent pilot before deciding on a beta.
+
+## 9 December 2026 Blackbox Viewer experiment
+
+The [handover guide](docs/BLACKBOX_VIEWER.md) describes the isolated
+`codex/lf-labs` checkout. It includes the local enhancement work at shared
+base `bbfcf6a`. No release tag or image identifies this source state.
+
+### Automated and browser evidence
+
+- Linux AMD64 on lenovo-ai with Go 1.27.4. The uncached race and coverage
+  run passed with 77.6% statement coverage. Linux installer integration,
+  vet, default and Linux cgo-disabled lint, ShellCheck and actionlint passed.
+  The worker and service account lock test requires root and skipped under
+  UID 1000. After adjusting the handover page's referrer policy, the six
+  affected packages passed a fresh race run.
+- MSP and recording decoder fuzz tests passed in separate 20-second runs
+  with 517,460 and 465,304 executions respectively. Native and ARM6 scans
+  found no reachable vulnerability. One module advisory was outside the
+  call graph. Native and Linux AMD64, ARM6 and ARM64 builds succeeded.
+  The stripped ARM6 appliance measured 9,502,880 bytes.
+- Chromium used synthetic recordings at 320, 390, 480 and 1280 CSS pixels,
+  with JavaScript disabled at 480. The browser downloaded the 187,779-byte
+  original, a matching 62,593-byte single recording and a two-entry ZIP.
+  The device guide persisted. A mocked Web Share destination required a
+  second action and the preparation check rejected changed bytes. No
+  external requests were observed. The diagnostics page and JSON download
+  used a test server in the Lenovo container.
+- The paced `viewer` simulator scenario ran independently in Chromium. The
+  live dashboard exposed the viewer link on completion. A same-origin POST
+  returned a ZIP containing the first and third recordings. Both archive
+  entries passed a separate integrity check.
+
+### Physical acceptance pending
+
+1. Build and inspect an exact candidate SD image. Repeat the existing Pi
+   acceptance plan and the root-only service lock test. Docker was not
+   available in this container.
+2. On the Pi hotspot, try Safari on iPhone or iPad, Android and desktop.
+   Check download completion before changing networks, file names, ZIP
+   extraction and opening real supported logs in the Betaflight App.
+   Confirm ordinary HTTP downloads remain usable without Web Share.
+3. Compare recordings against the original bytes and verify the large,
+   interrupted, unsupported and stale selection cases. Check scan memory,
+   response time and concurrent collection on the smallest supported Pi.
+4. Compare capacity snapshots and estimated ranges with subsequent observed
+   usage. Inspect diagnostics with a known boot export and with missing
+   evidence. Review the support report for private data before sharing.
+   Collect one independent pilot's feedback before further refinements.
+
+## 9 December 2026 isolated enhancement experiment
+
+The [enhancement checkout](docs/ENHANCEMENTS.md) combines the uncommitted
+development candidate and research sources on `codex/lf-enhancements`.
+The shared base is `bbfcf6a`. No tag or image identifies this experiment.
+
+### Local verification
+
+- Linux AMD64 on lenovo-ai, Go 1.27.4. The uncached race suite passed with
+  76.9% statement coverage, including the research packages. Linux installer
+  integration, vet, default lint, Linux lint without cgo, ShellCheck on 16
+  scripts and actionlint passed. The root-only worker/service lock test
+  skipped under UID 1000. Fuzzing ran 492,808 MSP inputs and 486,786
+  recording inputs in separate 20-second runs.
+- Native and Linux AMD64, ARM6 and ARM64 builds succeeded. Stripped appliance
+  sizes were 9,523,360, 9,437,344 and 8,913,056 bytes respectively for those
+  three Linux targets. The native and ARM6 vulnerability checks found no
+  reachable vulnerability. One module advisory remained outside the call graph.
+- Chromium rendered synthetic dashboard, library and health pages at 320,
+  390, 480 and 1280 CSS pixels without page overflow. At 390 pixels an edit
+  kept the star, the named session filter returned one copy, and a cross-page
+  selection downloaded two copies. All eight ZIP entries passed CRC checks.
+  The read-only simulator exposes library and health without edit permissions.
+- The standalone WebAssembly demo passed offline browser checks at 320, 390
+  and 1280 pixels. Its 62,593-byte and 125,186-byte downloads went through the
+  streaming reconstruction, archive verification, selective compaction and
+  restore tools. The latter download, reconstruction and restored file were
+  byte-identical with SHA-256
+  `2f737f7136a89ad3d883eab298fdb70ac21c7a05ab4c05973362726fa9214496`.
+  See the [archive examples](research/archive/README.md) and
+  [streaming costs](research/incremental/README.md) for boundary cases.
+
+### Lenovo performance comparison
+
+The control was an isolated copy of the development candidate with the same
+benchmark fixture. Three runs of the [hotspot benchmark](internal/web/hotspot_bench_test.go)
+used one Go execution thread, a 500 ms target and 1,000 small synthetic
+manifests without BBL files. Medians below measure cumulative Go allocation
+per request including the HTTP recorder, with gzip requested. They do not
+measure peak RAM. The health benchmark invalidated the count each time.
+
+| Request | Candidate bytes allocated | Enhancement bytes allocated |
+| --- | ---: | ---: |
+| Waiting status poll | 1,081,148 | 5,080 |
+| 25-row recording fragment | 1,818,300 | 743,499 |
+| Uncached health count | 9,101,160 | 2,935,806 |
+| Explicit library search | Unavailable | 6,951,202 |
+
+The spare gzip writer retains memory between requests. The status response
+was 372 compressed bytes in both builds. CPU profiling showed syscall work
+as the largest sampled cost in the original three-route workload. Allocation
+profiling also showed string building and directory metadata costs.
+
+The separate uncompressed page benchmark includes a BBL for each session.
+An initial timing comparison varied substantially under other builds. Five
+interleaved runs of 100 requests per build gave median 8.12 ms before and
+8.34 ms after, about 2.7% slower on the Lenovo. Both returned 46,808 HTML
+bytes for 25 rows. This is a local regression to watch on the Pi.
+
+### Physical acceptance remains open
+
+The checked image-builder fixtures cover package index cleanup, service
+ordering and WLAN binding settings. Docker and a live Pi systemd environment
+were unavailable. No fresh OS image, image size, effective dnsmasq configuration,
+boot duration, Wi-Fi/DHCP behaviour, SD wear, real recording evidence or
+physical phone interaction was validated. On a spare card, repeat the
+existing acceptance matrix on each Pi, then compare the library, exported
+files, declared channels, sample spans and reference values with independently
+inspected real dumps. Get one independent pilot's feedback before integration.
+
+## 9 December 2026 second pass
+
+These results supersede the first-pass software checks below. The next step
+is the [spare-card acceptance plan](#additional-acceptance-for-this-checkout)
+and feedback from an independent pilot.
+
+* The full race suite passed with 77.1% statement coverage on Linux amd64,
+  Go 1.27.4. Vet, both lint configurations, ShellCheck, actionlint and native
+  plus Linux ARM6, ARM64 and AMD64 builds passed. The stripped appliance
+  binaries remained under 10 MiB. Decoder fuzzing ran 351,892 executions in
+  20 seconds. Native and ARM6 vulnerability scans had no reachable findings.
+  The Windows-only module advisory from the first pass remains.
+* [Interruption tests](internal/sync/interruption_test.go) stopped subprocesses
+  after flushing, after publication and during simulated erase dispatch.
+  A new process saw interruption, preserved available bytes and completed a
+  distinct retry. These checks do not reproduce SD power loss.
+* [Recovery fixtures](internal/settings/recovery_test.go) covered missing,
+  null, contradictory and duplicate undo fields, blocked writes and repaired
+  retries. An incomplete journal could previously remove existing configuration.
+  [Update rollback](internal/update/recovery_retry_test.go) exercised an
+  unavailable backup, a failed recovery restart and repeated recovery.
+* The [simulator](cmd/logfalcon-sim/README.md) has 12 synthetic scenarios.
+  The standalone amd64 build served the local dashboard and controls.
+  A local HTTP check ran copy, low storage, duplicate recordings, missing
+  end marker and disconnect. The offline commands analyzed downloaded files,
+  matched duplicate ranges and refused incomplete or overwriting extraction.
+  The controls script passed a JavaScript syntax check.
+* Still open are the privileged worker permissions test, Docker image build,
+  actual host-to-device SSH tunnel, mobile browser interaction, real diagnostic
+  exports, real recordings and physical acceptance. Compare sample spans,
+  duplicate matches and extraction eligibility with independently reviewed
+  recordings. Check historical reports against the recorded device timeline.
+
+## 9 December 2026 first pass
+
+The isolated upgrade is based on `bbfcf6a`. The existing beta and both original
+worktrees were left in place. The results below apply to the development source
+on lenovo-ai, Linux amd64 with Go 1.27.4. No release or physical validation
+is implied.
+
+| Automated check | Result |
+| --- | --- |
+| Race suite with atomic coverage, including Linux installer fixtures | Passed, 75.7% statement coverage. The privileged worker/service account test still needs Linux root in CI. |
+| Vet, golangci-lint 2.15.0 native and Linux without cgo, ShellCheck and actionlint | Passed |
+| MSP frame decoder fuzzing | 423,418 executions in 20 seconds with two workers, passed |
+| govulncheck 1.9.0 native and ARM6 | No reachable findings. The module advisory GO-2026-5024 concerns Windows only. |
+| Builds | Native and stripped Linux ARM6, ARM64 and AMD64 passed. The stripped appliance builds were below 10 MiB. |
+| Simulator | Nine synthetic scenarios, including disconnect, bad offsets and unsupported storage/firmware. One-shot retry completed with 65,536 bytes and one retry. A downloaded synthetic recording passed the inspector's sample and end-marker checks. |
+| Boot and update trust | Temporary trees exercised both boot paths, rejected the historical password, SSH enablement, unexpected keys and malformed metadata. Image boot, SSH opt-in and signed activation on hardware remain open. |
+
+### Dashboard measurement
+
+For 1,000 synthetic sessions, five requests to `/sessions/fragment` per encoding
+used the same temporary Go HTTP fixture on the base and development source.
+The base rendered all 1,000 rows. The new default renders the first 25 with
+page navigation. These numbers measure a local handler on the Lenovo with a
+warm filesystem. They exclude Wi-Fi, browsers and Pi storage.
+
+| Metric | Base | Development |
+| --- | ---: | ---: |
+| Uncompressed HTML bytes | 1,858,050 | 46,808 |
+| Gzip bytes | 76,227 | 2,986 |
+| Median uncompressed handler time | 285.8 ms | 5.5 ms |
+| Median total allocated bytes per uncompressed request | 25,787,384 | 850,320 |
+
+**Lenovo Codex container** — repeat the current handler benchmark from this checkout
+
+```sh
+go test ./internal/web -run '^$' -bench '^BenchmarkRecordingPage$' -benchmem -benchtime=5x
+```
+
+### Additional acceptance for this checkout
+
+1. Keep the beta card intact. Build and inspect the exact candidate image, record
+   the source snapshot and checksum, then use spare cards on a Zero W and Zero 2 W.
+   Confirm headless setup with SSH closed, the expected release public key only
+   and a unique hotspot identity. Use a second fresh flash for the documented
+   SSH opt-in and confirm the previous shared password fails.
+2. Keep erase and storage cleanup disabled. Compare small and large known dumps
+   against independent downloads. Capture aggregate transfer metrics, LED state
+   and elapsed time. Include a transfer over ten minutes, an unplug during
+   copying and a reconnect. Check partial retention and dashboard failure state.
+3. On a phone, check 25 and 100 recording views, newest/older navigation, a new
+   copy during selection, notes, ZIP contents and refusal to delete incomplete
+   evidence. Compare extracted candidates from disposable real logs with the
+   original in a viewer. Document unsupported layouts.
+4. On a spare installation, verify field-package rejection with release-only
+   trust, then test a matching release update, interrupted activation and
+   settings recovery. Record installed key IDs before and after. Existing
+   dual-trust cards require a separate provisioning decision.
+5. Follow the [full physical checklist](#physical-acceptance--exact-image-required)
+   and collect one independent pilot's feedback before expanding scope.
+
 ## Development logging defaults
 
 Debug logging and UK Wi-Fi settings are enabled by default. The SD card's boot
@@ -848,5 +1122,5 @@ surface loaded the Peregrine logo and favicon.
 
 On the local Go server, the Recordings page updated through waiting, copying,
 interrupted, failed and completed states. The downloaded 4 MiB sample matched
-the fixture’s SHA-256. The [dashboard screenshot](docs/images/dashboard-preview.png)
+the fixture’s SHA-256. The [original dashboard screenshot](https://github.com/proeugene/logfalcon/blob/b1b0b0755479a3d88f805cb7728f830893144e12/docs/images/dashboard-preview.png)
 shows that simulated transfer. Physical Pi and flight-controller acceptance remains open.

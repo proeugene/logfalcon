@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="The next field tests for LogFalcon on the Pi Zero W and Zero 2 W, from collecting a flight log to recovering an interrupted update.">
+  <meta name="description" content="See what LogFalcon has built and tested, what still needs a Pi Zero W and Zero 2 W, and how pilot feedback will guide the next beta.">
   <title>LogFalcon — Roadmap</title>
   <meta name="theme-color" content="#14221d">
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
@@ -19,38 +19,85 @@
       <a class="nav-link" href="https://github.com/proeugene/logfalcon">GitHub ↗</a>
     </div>
   </nav>
-  <main>
-    <header class="guide-header">
-      <h1>Roadmap</h1>
-      <p class="hero-sub">The next milestone is a field test on both Pi models. Each result will identify the SD image, flight controller and Betaflight version so another pilot can repeat it.</p>
-    </header>
-    <section class="section">
-      <h2 class="section-label">Collect a flight on each Pi</h2>
-      <div class="compatibility-copy">
-        <p>Flash the same image to spare cards for a Zero W and a Zero 2 W. With erase and cleanup off, copy a real recording twice, unplug the controller and download the file over the hotspot. Check its checksum and open it in Betaflight’s Blackbox Viewer.</p>
-        <p>Interrupt a separate copy and compare the dashboard and activity LED with the saved result. Check that the hotspot stays available after unplugging and that optional idle shutdown leaves an active copy alone.</p>
-      </div>
-    </section>
-    <section class="section">
-      <h2 class="section-label">Recover an offline update</h2>
-      <div class="compatibility-copy">
-        <p>Install a signed update on a spare card, reboot and check the version, Wi-Fi settings and saved recordings. Then interrupt an installation and check that the Pi can recover the previous version. Check the documented upgrade path for each supported older Go image in the <a href="https://github.com/proeugene/logfalcon/blob/main/docs/OFFLINE_UPDATES.md#direct-upgrade-evidence-and-limits">upgrade table</a>.</p>
-      </div>
-    </section>
-    <section class="section">
-      <h2 class="section-label">Hand the kit to another pilot</h2>
-      <div class="compatibility-copy">
-        <p>Give an independent pilot the <a href="guide.html">setup guide</a> and a spare card. Can they find their latest flight on a phone, open the recording and apply an offline update without coaching? Record where they get stuck.</p>
-        <p>Completed runs belong in the <a href="https://github.com/proeugene/logfalcon/blob/main/DEVELOPMENT_TESTING.md">test record</a>. The <a href="https://github.com/proeugene/logfalcon/blob/main/RELEASE_CHECKLIST.md">release checklist</a> covers the remaining maintainer checks.</p>
-      </div>
-    </section>
-    <section class="section">
-      <h2 class="section-label">What would change controller support?</h2>
-      <div class="compatibility-copy">
-        <p>Betaflight on internal SPI flash is the focus. Before adding iNav, the copier would need to handle its flash read format and produce a recording that opens in the Viewer on real hardware. There is no scheduled iNav release.</p>
-      </div>
-    </section>
-  </main>
+  <header class="guide-header">
+    <p class="eyebrow">Development preview · <time datetime="2026-12-09">9 December 2026</time></p>
+    <h1>Roadmap</h1>
+    <p class="hero-sub">The new dashboard and copy safeguards have passed local tests. The next milestone is to build one SD card image and test it on both the Pi Zero W and Zero 2 W.</p>
+    <div class="ctas">
+      <a class="btn-primary" href="#next">What’s left to test <span aria-hidden="true">↓</span></a>
+      <a class="text-link" href="https://github.com/proeugene/logfalcon/releases">See published releases</a>
+    </div>
+  </header>
+  <div class="guide-body">
+    <aside class="toc" aria-label="Roadmap sections">
+      <p class="toc-label">Progress</p>
+      <a href="#implemented">Features built</a>
+      <a href="#verified">Checks passed</a>
+      <a href="#next">Image preparation</a>
+      <a href="#field-tests">Field tests</a>
+      <a href="#pilot">Pilot feedback</a>
+      <a href="#release">Beta decision</a>
+      <a href="#scope">Future work</a>
+    </aside>
+    <main class="guide-content">
+      <section class="doc-section" id="implemented">
+        <h2 class="section-label">Built into the current candidate</h2>
+        <ul class="guide-list">
+          <li><strong>Collect and compare.</strong> The <a href="guide.html#dashboard">dashboard</a> shows progress, saved size and whether the controller kept its data. It flags repeat copies and new recording headers. Interrupted transfers keep partial files for inspection. Automatic erase and storage cleanup default to off.</li>
+          <li><strong>Find a flight.</strong> The <a href="guide.html#library">Library</a> groups copies by controller and flying session. Pilots can search notes, filter by firmware or date, star favourites and export up to 100 copies with their notes and manifests.</li>
+          <li><strong>Review a recording.</strong> <a href="guide.html#recording-health">Recording health</a> checks supported logs for gaps, end markers and changes in settings. The dashboard can estimate remaining flash time at collection. Pilots can download the original and open it in Betaflight. When the file checks pass, they can also <a href="guide.html#download-logs">extract individual recordings</a>.</li>
+          <li><strong>Manage the Pi.</strong> The candidate includes <a href="guide.html#configuration">Wi-Fi setup and recovery</a>, a downloadable <a href="guide.html#diagnostics">diagnostic report</a> and <a href="guide.html#updates">signed offline updates</a> with rollback and a reboot reminder.</li>
+        </ul>
+        <p>The <a href="index.html#features">homepage tour</a> and <a href="guide.html">pilot guide</a> now show these workflows with simulated recordings. Older images may have fewer features.</p>
+      </section>
+      <section class="doc-section" id="verified">
+        <h2 class="section-label">Checks passed locally</h2>
+        <p>On Linux, the automated tests covered interrupted copies, low storage, settings recovery, update verification and rollback using simulated controllers and temporary files. Browser checks covered downloads, ZIP contents and diagnostics.</p>
+        <p>The Go race suite passed with 78.3% statement coverage. Linux installer tests, lint, decoder fuzzing and builds for Linux ARM6, ARM64 and AMD64 also passed. The scans found no reachable vulnerabilities on the tested native Linux and ARM6 targets.</p>
+        <p><strong>Earlier field evidence.</strong> On 11 November, a pilot opened a real 8 MiB DARKSTAR20 log in Blackbox Explorer. The pilot also reported losing Wi-Fi after unplugging the controller. The cause remains unknown. That run used an earlier image.</p>
+      </section>
+      <section class="doc-section" id="next">
+        <p class="eyebrow">Next milestone</p>
+        <h2 class="section-label">Prepare the test image</h2>
+        <div class="info-box"><p><strong>No SD image exists for this candidate yet.</strong> The local build stopped before image creation because Docker was unavailable.</p></div>
+        <ol class="numbered-list">
+          <li>Run the remaining Linux tests with root privileges. Check that the update worker and service account respect the same lock and that upgrades restore root ownership of older executables.</li>
+          <li>Build and inspect the image from one recorded source revision. Verify the installed version, packages, update keys and checksums. Record the image filename and SHA-256 so both boards use the same file.</li>
+          <li>Flash spare cards. Keep the existing beta card intact and leave controller erase and automatic cleanup off throughout the first field tests.</li>
+        </ol>
+      </section>
+      <section class="doc-section" id="field-tests">
+        <h2 class="section-label">Test both Pi models separately</h2>
+        <p>Record the image checksum, board, power supply, cable, controller, firmware and log sizes for each run. Measure boot and copy times, memory use and power draw on each Pi.</p>
+        <dl class="signal-list">
+          <dt>Start and reconnect</dt>
+          <dd>Check first boot, the hotspot name and phone connection. Change Wi-Fi settings, reboot and reconnect. Confirm the hotspot stays available after unplugging the controller.</dd>
+          <dt>Copy a real log</dt>
+          <dd>Collect with the phone disconnected. Copy the same flash again, then add a flight. Compare the LED, dashboard, saved bytes and controller contents. Include a large transfer and check that idle shutdown waits.</dd>
+          <dt>Review on a phone</dt>
+          <dd>Try iPhone, Android and desktop downloads. Check Library selections, notes and ZIPs. Compare individual recordings with the original and open them in Blackbox Viewer. Compare time estimates with actual later use.</dd>
+          <dt>Recover a copy</dt>
+          <dd>Test a blocked start, USB disconnect and power interruption with disposable data. Check that old success messages cannot mask a failed copy. Inspect diagnostics, reconnect and make a fresh copy.</dd>
+          <dt>Recover an update</dt>
+          <dd>Try the <a href="https://github.com/proeugene/logfalcon/blob/main/docs/OFFLINE_UPDATES.md#direct-upgrade-evidence-and-limits">documented upgrade paths</a> on older cards. Confirm a signed update after reboot, then test interrupted installation and rollback separately. Verify the version, credentials, country, settings and saved logs.</dd>
+        </dl>
+      </section>
+      <section class="doc-section" id="pilot">
+        <h2 class="section-label">Get independent pilot feedback</h2>
+        <p>Ask an independent pilot to set up a spare card, collect a log, find the latest flight on a phone, open it in the Viewer and apply an offline update using the <a href="guide.html">pilot guide</a> without coaching. Record where they hesitate, need help or lose track of a file.</p>
+      </section>
+      <section class="doc-section" id="release">
+        <h2 class="section-label">Decide whether to release a beta</h2>
+        <p>Review both boards’ results and the pilot’s feedback in the <a href="https://github.com/proeugene/logfalcon/blob/main/DEVELOPMENT_TESTING.md">test record</a>. Resolve blockers and repeat affected checks. A different image needs its own test record.</p>
+        <p>Before publishing, follow the <a href="https://github.com/proeugene/logfalcon/blob/main/RELEASE_CHECKLIST.md">release checklist</a>. Confirm that the image, binaries, signed packages and installation files come from the same revision and verify the download checksums. No release date is set.</p>
+      </section>
+      <section class="doc-section" id="scope">
+        <h2 class="section-label">Storage research and controller support</h2>
+        <p><strong>Storage experiments.</strong> Incremental copying and sharing duplicate data between archived copies are offline experiments. The Pi still reads all used flash on every collection.</p>
+        <p><strong>Controller support.</strong> The focus remains <a href="guide.html#compatibility">Betaflight on internal SPI flash</a>. iNav copying stays disabled until its flash format is verified and real recordings open in the Viewer. Controller-side SD cards and ArduPilot remain unsupported.</p>
+      </section>
+    </main>
+  </div>
   <footer><a href="index.html">LogFalcon</a><span class="footer-sep">·</span><a href="https://github.com/proeugene/logfalcon/releases">GitHub Releases</a><span class="footer-sep">·</span><a href="https://github.com/proeugene/logfalcon/issues">Report a problem</a></footer>
 </body>
 </html>

@@ -45,8 +45,36 @@
 .faq-body { padding: 0 1rem 1rem; }
 .faq-body pre { background: var(--bg); }
 
+.guide-header .version-note {
+  max-width: 76ch;
+  margin-top: 1.5rem;
+  color: var(--muted);
+  font-size: .925rem;
+}
+.version-note strong { color: var(--ink); }
+.guide-content .info-box + p, .guide-content figure + p,
+.guide-content p + .faq { margin-top: 1rem; }
+.guide-content .dashboard-preview { margin-top: 1.25rem; }
+.guide-content .dashboard-preview a { max-width: 100%; }
+.guide-content .dashboard-preview img { max-height: 42rem; width: auto; max-width: 100%; }
+.signal-list {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) 2fr;
+  margin: 1rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.signal-list dt, .signal-list dd { margin: 0; padding-block: .8rem; border-top: 1px solid var(--line); }
+.signal-list dt { padding-right: 1rem; font-weight: 600; }
+.signal-list dd { color: var(--muted); }
 @media (max-width: 48rem) {
   .guide-body { grid-template-columns: 1fr; }
-  .toc { position: static; max-height: none; display: flex; flex-wrap: wrap; gap: 0 1rem; overflow: visible; }
-  .toc-label { width: 100%; margin-bottom: 0; }
+  .toc { position: static; max-height: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1rem; overflow: visible; }
+  .toc-label { grid-column: 1 / -1; }
+}
+@media (max-width: 34rem) {
+  .guide-header .ctas { column-gap: 1rem; }
+  .guide-header .btn-primary { flex-basis: 100%; }
+  .signal-list { display: block; }
+  .signal-list dt { padding: .8rem 0 .2rem; }
+  .signal-list dd { padding-top: 0; border-top: 0; }
 }

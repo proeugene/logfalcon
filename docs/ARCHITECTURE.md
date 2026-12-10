@@ -18,7 +18,13 @@ The copy process atomically publishes boot/PID/transfer-scoped JSON in `/run`.
 Web and LED processes read that file rather than separate Go globals. A missing
 file means waiting, a stale active writer means interrupted, and unreadable
 status means completion is unconfirmed. A failed publication aborts copying or
-prevents erase and makes the process fail. Tests: [shared status](../internal/sync/status_test.go)
+prevents erase and makes the process fail. The writer and reader enforce the
+same 16 KiB limit. When a connection cannot acquire the lock or start status
+publication, the collector tries to mark the previous terminal result as stale
+in a sibling .rejected file. The marker identifies just that transfer and
+leaves active and subsequent copies alone. If the runtime directory itself
+cannot be written, even the rejection marker can fail. Check the journal
+when the display does not respond to a new connection. Tests: [shared status](../internal/sync/status_test.go)
 and [transfer failures](../internal/sync/transfer_test.go).
 
 Packages follow the data flow: `config` validates settings, `fc` identifies the
@@ -36,18 +42,26 @@ Start at [main.go](../cmd/logfalcon/main.go) and [Orchestrator.Run](../internal/
 3. Check storage reserve. Opt-in cleanup removes old published sessions with a
    matching controller directory, manifest and expected file length. Partial
    copies, unreadable manifests, length mismatches and unrelated directories
-   are left for inspection. Create a unique session directory and write
+   are left for inspection. Before cleanup, require healthy status publication
+   and enough estimated space from eligible logs. Exclude busy downloads,
+   hard links and unallocated blocks. Recheck each candidate under lock and
+   stop if free space cannot be confirmed or grows too little. Other writers
+   can still consume space after a deletion. Create a unique session directory and write
    `raw_flash.bbl.partial` with bounded requests and timeouts.
 4. Flush and fsync; require the exact byte count and compare the received stream
    hash with a reread of the saved file. This checks saved-copy consistency,
    not an independent controller checksum or valid blackbox structure.
 5. Rename to `raw_flash.bbl`, sync directory entries, then durably write the
    manifest. If erasure is enabled, ask the controller for a fresh flash summary.
-   A busy controller, changed used size or unreadable summary prevents the erase.
+   A busy controller, changed used size or capacity, or unreadable summary
+   prevents the erase. Check the visible file identity, size and modification
+   time and match the manifest to the saved digest and controller again.
+   This catches truncation and replacement. It cannot detect every in-place
+   change or prevent a hardware failure after verification.
    Stop recording before collection. The summary cannot freeze subsequent writes
    or detect a same-length change on the controller.
    Record erase attempted before sending it; record completion only after the
-   controller reports ready and empty. Dry run always skips erasure.
+   controller reports ready and empty with the same nonzero capacity. Dry run always skips erasure.
 
 USB/storage errors retain partial evidence, report failure and leave flash
 untouched. A power cut may lose recent events; filesystem sync reduces exposure
@@ -55,6 +69,21 @@ but does not prove an SD card's power-loss behaviour. Recovery starts a new copy
 not a resume from a partial file. See [storage](../internal/storage),
 [wire-level orchestration tests](../internal/sync/transfer_test.go) and
 [physical acceptance](../DEVELOPMENT_TESTING.md).
+
+The copy clock starts at the beginning of the run. The allowance is ten minutes
+plus one second per 20 KiB reported, capped at two hours. Setup and publication
+each have a five-minute ceiling within that budget. During copying, only a valid
+reply written to the stream renews the 90-second stall timer. A single aggregate
+journal entry reports requests, retries, short replies, accepted bytes, reply
+latency and flush time. The allowance is a policy choice awaiting Pi measurements.
+
+An opted-in erase must be dispatched within the publication deadline. Confirmation
+has its configured 1–600 second window from dispatch. Loss of confirmation after
+dispatch leaves the controller state uncertain. On timeout the collector attempts
+to close the port. The production process gives cleanup five seconds before a
+forced failure exit if still stuck. Buffered bytes can be lost on forced exit,
+and an uninterruptible kernel wait can delay exit. The outer systemd limit is
+131 minutes. See [deadline tests](../internal/sync/deadlines_test.go).
 
 Controller startup uses bounded, read-only MSP readiness probes instead of an
 unconditional USB settling sleep. Full compatibility/storage checks still follow
@@ -70,15 +99,56 @@ legacy markers and recovery retain confirmed restart semantics. Optional
 diagnostic lifecycle recording no longer orders copy/web startup, while bounded
 journal export remains asynchronous. No hardware timing improvement is claimed.
 
+## Development tools and evidence
+
+The [simulator](../cmd/logfalcon-sim/README.md) uses a fake serial peer, a
+temporary storage root and a restricted dashboard. Its controller refuses
+erase commands. The storage-pressure scenario overrides the collector's
+free-space reading for one run. Production uses filesystem measurements.
+The controls retain the last inspected report in memory, clear the displayed
+result when a run starts and never use an earlier success to explain a failed
+start. No real upload, configuration, annotation or delete routes are enabled.
+
+The [offline inspector](../cmd/logfalcon-inspect/README.md) compares eligible
+recording byte ranges by length and SHA-256. It reads a bounded initial sequence
+of I frames. The elapsed sample span cannot establish full flight duration.
+The [diagnostic analyzer](../cmd/logfalcon-diagnose/README.md) uses fixed text
+and explicitly distinguishes historical journal evidence from a live observation.
+Neither tool participates in collection, deletion or erase authorization.
+
+Settings recovery validates all three backup records before restoring any file.
+An invalid or ambiguous journal blocks new settings and stays in place for
+repair. A previously absent marker differs from a present, empty file. See
+[recovery tests](../internal/settings/recovery_test.go).
+
 ## Configuration and trust boundaries
 
 The appliance trusts devices on its Wi-Fi. HTTP has **no login or TLS**. Connected
 clients can download/delete saved sessions and change hotspot settings. CSRF
 tokens guard mutations, but do not authenticate a pilot. Use a private password;
-do not expose port 80 to another network. The image's administration account also
-has a documented initial password and must be changed before shared use.
+do not expose port 80 to another network. The HTTP host must be a numeric
+address, localhost, log.falcon, logfalcon, logfalcon.local or the device
+hostname (including its single-label mDNS form). Only the listed captive
+portal probes accept unrelated hosts on GET and HEAD. The production UI
+refuses framing. The simulator permits its own same-origin controls.
+The event stream admits eight clients and reconnects after two minutes. Fresh images from this checkout disable SSH
+and discard the randomly generated administrator password. The operator can
+supply a password hash and SSH marker before first boot. Older cards keep their
+existing login settings. See the [guide](guide.html#ssh-setup).
 
-Pilot titles/notes are optional `pilot-notes.json` sidecars within each saved
+The dashboard sorts directory names by timestamp and controller, then opens
+metadata for 25 recordings plus one lookahead, skipping unreadable manifests.
+An optional 100-row view supports larger ZIP selections. Navigation uses an
+exclusive cursor, so deleting an anchor does not invalidate the next page.
+Selection is local to the page. Directory enumeration still scales with the
+library. The JSON sessions endpoint and cleanup retain full scans. A health count
+walks readable manifests in directory batches without opening pilot notes or
+logs. It retains a count for ten seconds and shares invalidation with the
+sessions cache. An already populated sessions cache supplies its own count.
+A newly observed terminal copy invalidates both caches. Refreshing a dashboard
+fragment reads the page directly without repeatedly invalidating the count.
+
+Pilot titles, notes, favourites and flying session names are optional `pilot-notes.json` sidecars within each saved
 session. Controller nicknames live in `pilot-controller.json` within the existing
 controller UID directory and apply to its recordings. They do not change the
 controller, Wi-Fi, `.bbl` or manifest. Annotation reads/writes use storage-rooted
@@ -93,8 +163,24 @@ their original timezone offsets and dump byte offsets; missing, malformed and
 year-zero values remain unknown. This metadata does not verify a recording or
 change copy verification or erase decisions. A flash copy may contain several
 flights; retained controller data may appear in later copies. Notes are pilot
-observations. No flight splitting, decoding or automatic diagnosis is performed;
-downloads can be opened separately in Betaflight App's Blackbox Viewer.
+observations. The collector does no frame decoding or flight splitting. A separate, explicit
+[recording health request](ENHANCEMENTS.md) decodes a supported subset of a saved file.
+The [Blackbox Viewer handover](BLACKBOX_VIEWER.md) and recording health page
+share one scan slot with individual downloads and selected-recording ZIPs.
+Each extraction reads a bounded, pinned snapshot, verifies its manifest
+digest, decodes every boundary and matches the user's offsets and digests
+against that same buffer. A single extraction download may retain an 8 MiB
+snapshot, releasing the scan slot before streaming so another client can
+check recording health. The ZIP route accepts a CSRF-protected POST.
+Neither route writes files. Ordinary whole-file downloads keep their
+existing size checks, range support and independent streaming path.
+
+The collector saves the optional pre-copy flash total already returned by
+the controller. The web service calculates a historical estimate only on a
+fully verified, retained dump with comparable recordings. The estimate
+does not affect a collector decision. The diagnostic page combines current
+measurements with a bounded read of the latest FAT boot export. Only fixed
+findings and formatted measurements enter the downloadable JSON summary.
 
 The collector also reads each main-frame field list for filtered and unfiltered
 gyro axes. A reference file keyed by the full controller UID points to a
@@ -106,7 +192,8 @@ the addition unconfirmed. The collector retires the reference before sending
 an erase command.
 
 Each new session can have a small `capture-check.json` containing its comparison,
-reference identity, header offsets and gyro masks. The collector writes it after
+reference identity, header offsets and gyro masks. New comparisons also save
+the historical reference digest. Existing sidecars may lack it. The collector writes it after
 the normal transfer outcome. The web service reads it alongside that session’s
 manifest and keeps the original BBL download available if the check is missing.
 
@@ -121,9 +208,11 @@ within storage (`os.Root`). The writer locks its session directory through
 verification, manifest publication and any controller erase. A delete request
 for that session returns HTTP 409 while the writer holds the lock. Symlinked
 sessions/files are rejected; rooted operations constrain path changes during
-use. Give LogFalcon a dedicated storage directory. The dashboard offers discovered
-recordings for deletion, but an explicit deletion request can also remove an
-inactive directory at the same depth without a recording manifest.
+use. Manual deletion and cleanup require a version-one manifest, matching
+controller directory, expected filename, positive matching file length and a
+well-formed digest. They do not rehash the recording. Both refuse partial or
+unexpected directory entries and remove only known files under the session lock.
+Pilot note writes share that lock. Use a dedicated storage directory.
 Local administrators and anyone able to modify the SD card remain trusted.
 Tests: [containment](../internal/web/containment_test.go).
 
@@ -202,10 +291,28 @@ until health confirmation. It never rewrites application/Wi-Fi configuration.
 The web process remains unprivileged; no new login/guest model is introduced.
 See [format, trust rotation and historical support](OFFLINE_UPDATES.md).
 
+## Library and advisory checks
+
+The [library](../internal/web/library.go) scans on explicit request. It
+retains bounded summaries, then sorts and filters them. Edits reuse the
+annotation lock and atomic writer. Starring and note edits each preserve
+the other fields. A nickname write locks the controller directory.
+The library selection belongs to one browser tab. No search index is
+persisted on the SD card. The status poll never invokes the library or
+the [recording decoder](../internal/recordinghealth/).
+
+The simulator allows library browsing, recording health and read-only
+recording exports. It refuses favourite and editor mutations and omits
+appliance diagnostics. The [archive](../research/archive/) and
+[incremental reconstruction](../research/incremental/) tools are separate
+executables. No package under research is in the appliance dependency graph.
+
 ## Selected recording export
 
 The dashboard submits up to 100 selected session identifiers to the CSRF-protected
-`POST /download-selected` route. The server validates manifests, file availability
+`POST /download-selected` route. One such export can run at a time. The combined manifest limit is 16 MiB.
+For larger sets the pilot can select fewer sessions per export.
+The server validates manifests, file availability
 and lengths, and annotation readability before starting a ZIP. It holds rooted
 file handles and streams original `.bbl` bytes, original manifests, annotation
 snapshots and controller names under controller/session directories. Duplicate

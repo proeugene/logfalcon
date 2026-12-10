@@ -4,6 +4,84 @@ All notable changes to LogFalcon are documented here.
 
 ## Unreleased
 
+### 9 December 2026 — development candidate
+
+These changes follow `v0.5.0-beta.1`. The candidate has no release tag or
+SD card image yet.
+
+#### Added
+
+- **Flight Library.** Browse the fleet, search notes, mark favourites and
+  group copies from different quads under a flying session name. Filter by
+  controller, date, firmware or status, including matching dumps. Select up
+  to 100 whole copies across pages and filters in one tab for a ZIP with
+  manifests, names and notes.
+- **Recording health.** Inspect a saved copy for end markers, repeated
+  recordings, sample spans and possible gaps. Review declared gyro, motor
+  and eRPM fields and compare settings with a reference copy. A successful
+  transfer can still contain an interrupted or unsupported recording.
+- **Blackbox Viewer handover.** Download the original or, when the full
+  check passes, extract individual recordings as a single file or ZIP.
+  Open the file in the Betaflight App or share it on supported devices.
+  No file is sent automatically. Three comparable recordings can provide
+  a historical estimate of remaining flash time at collection.
+- **Appliance diagnostics.** Check current readings alongside warnings
+  from the last boot export. Download a small support report without raw
+  logs, credentials, controller IDs or recording contents.
+- **Development tools.** Exercise the dashboard with a simulated controller,
+  inspect saved logs and analyse diagnostic exports offline. Separate research
+  tools explore incremental copying and archive deduplication. The appliance
+  still copies all used flash on every transfer.
+
+#### Changed
+
+- Recordings now shows 25 copies per page, with a 100-copy option. Selection
+  there stays on one page. Dashboard polling pauses in hidden tabs, health
+  checks reuse cached counts and unchanged notes no longer need a rewrite.
+- Fresh images default to SSH off and remove the shared administrator
+  password. Optional SSH setup happens before first boot. Upgrades keep
+  existing login settings. The hotspot password is separate.
+- Fresh release images and installers use release signing keys. Field keys
+  have a separate signing profile. Upgrades retain previously trusted keys.
+  Review the [migration guidance](docs/OFFLINE_UPDATES.md#release-and-field-trust)
+  before updating a field card.
+- Image and release workflows check source identity and checksums before
+  staging the image with its build record and source manifest. Installers
+  reject incomplete downloads and invalid upgrade configurations. Upgrades
+  repair legacy file permissions and retire the old first-boot service.
+- Expanded the README, homepage, pilot guide and roadmap with current
+  dashboard examples, download choices, recovery steps and outstanding
+  field tests. The screenshots use simulated recordings.
+
+#### Fixed
+
+- A blocked start can invalidate the previous success indication without
+  replacing an active transfer. Stalled copies have time limits. An interrupted
+  copy retains available evidence and a retry starts a separate copy.
+- Optional cleanup checks that enough space can be recovered and skips busy
+  or incomplete copies. Deletion refuses unexpected files. Optional erase
+  rechecks the saved file, manifest and controller flash before proceeding.
+  Erase and cleanup remain off by default. Favourites do not prevent deletion.
+- Settings recovery rejects incomplete or ambiguous backups and remains
+  retryable. Diagnostic redaction covers escaped credentials and truncated
+  journal lines. Wi-Fi settings reject values passed in the URL or repeated
+  in a form. The dashboard limits accepted hostnames and blocks embedding
+  in other sites.
+- Signed updates install only the package reviewed by the operator. Recovery
+  checks the full rollback inventory. A pending reboot reminder blocks another
+  update until the Pi has rebooted and the installed application passes its
+  identity and health checks.
+
+See [project status](PROJECT_STATUS.md) for verification results and remaining
+work before a beta decision.
+
+## Earlier development notes
+
+The `v0.5.0-beta.1` source tag already includes the notes below, along with
+controller nicknames, pilot notes, whole-copy ZIP export, Wi-Fi setup and
+signed offline updates. See [GitHub Releases](https://github.com/proeugene/logfalcon/releases)
+for published assets.
+
 ### 27 November 2026
 
 - The Pi dashboard, homepage and pilot guide now share the Peregrine logo and

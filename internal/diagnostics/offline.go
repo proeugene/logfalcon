@@ -35,7 +35,7 @@ func Analyze(src io.Reader) (Report, error) {
 		} `json:"lifecycle"`
 		Warnings []string `json:"warnings"`
 	}
-	if !jsoncheck.Unique(raw) || json.Unmarshal(raw, &doc) != nil || (doc.State == nil) == (doc.Logs == nil) {
+	if !jsoncheck.Status(raw) || json.Unmarshal(raw, &doc) != nil || (doc.State == nil) == (doc.Logs == nil) {
 		return Report{}, errInput
 	}
 	if doc.State != nil {

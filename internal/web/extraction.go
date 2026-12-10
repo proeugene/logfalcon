@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/proeugene/logfalcon/internal/jsoncheck"
 	"github.com/proeugene/logfalcon/internal/msp"
 	"github.com/proeugene/logfalcon/internal/recordinghealth"
 	"github.com/proeugene/logfalcon/internal/storage"
@@ -30,22 +27,6 @@ func extractedName(id string, c recordinghealth.Recording) string {
 	return fmt.Sprintf("%s_offset-%d.bbl", base, c.Offset)
 }
 
-// Ambiguous manifest fields cannot establish which bytes were saved.
-func readExtractionManifest(root, id string) (*storage.Manifest, error) {
-	f, err := storage.OpenSessionFile(root, id, storage.ManifestFilename)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	const limit = 1 << 20
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	var m storage.Manifest
-	if err != nil || len(raw) > limit || !jsoncheck.Unique(raw) || json.Unmarshal(raw, &m) != nil {
-		return nil, errors.New("invalid recording manifest")
-	}
-	return &m, nil
-}
-
 // Both pages use the same integrity check. A clipped prefix cannot validate
 // a saved digest or justify a forecast, but can show header declarations.
 func inspectSavedCopy(m *storage.Manifest, data []byte) (recordinghealth.Report, bool, bool) {
@@ -56,11 +37,12 @@ func inspectSavedCopy(m *storage.Manifest, data []byte) (recordinghealth.Report,
 	return report, eligible, mismatch
 }
 
-func checkedCapacity(m *storage.Manifest, report recordinghealth.Report, eligible bool) string {
+func checkedCapacity(id string, m *storage.Manifest, report recordinghealth.Report, eligible bool) string {
 	if !eligible {
 		report.Limited = true
 	}
-	return capacityHTML(m, report)
+	fcDir, _, _ := strings.Cut(id, "/")
+	return capacityHTML(m, report, m.ControllerOutcomeFor(fcDir))
 }
 
 // report must come from Inspect on this exact buffer. Inspect validates each
@@ -167,7 +149,7 @@ func (s *Server) prepareExtraction(w http.ResponseWriter, r *http.Request, id, d
 		s.sendError(w, r, http.StatusServiceUnavailable, "Another recording check is running. Try again shortly.")
 		return nil, nil
 	}
-	m, err := readExtractionManifest(s.storagePath, id)
+	m, err := storage.ReadManifest(s.storagePath, id)
 	if err != nil || m.File.Bytes > recordinghealth.InspectBytes || m.File.SHA256 != dump {
 		s.sendError(w, r, http.StatusConflict, "Cannot confirm the selected dump against its saved manifest.")
 		return nil, nil

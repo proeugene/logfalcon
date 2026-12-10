@@ -153,12 +153,8 @@ func (s *Server) handleLibrary(w http.ResponseWriter, r *http.Request) {
 func summarizeCopy(s *storage.Session, search string) libraryRow {
 	m := s.Manifest
 	row := libraryRow{ID: s.SessionID, Outing: s.Annotation.Outing, Title: recordingTitle(s), Starred: s.Annotation.Favourite, BadNotes: s.AnnotationUnavailable, Available: s.BBLPath != nil, Headers: len(m.Recordings)}
-	evidence := s.LibraryEvidence()
-	if evidence {
-		row.Tone, row.Label, _ = outcome(s)
-	} else {
-		row.Tone, row.Label = "unknown", "Outcome unknown"
-	}
+	result := m.ControllerOutcomeFor(s.FCDir)
+	row.Tone, row.Label, _ = outcome(result)
 	row.Firmware = map[string]string{"BTFL": "Betaflight", "INAV": "iNav"}[m.FC.Variant]
 	if row.Firmware == "" {
 		row.Firmware = m.FC.Variant
@@ -199,7 +195,7 @@ func summarizeCopy(s *storage.Session, search string) libraryRow {
 	if row.Available {
 		row.Size = m.File.Bytes
 		row.Download = "/download/" + url.PathEscape(s.FCDir) + "/" + url.PathEscape(s.SessionDir) + "/raw_flash.bbl"
-		if evidence {
+		if result != storage.OutcomeUnknown {
 			row.Match = fmt.Sprintf("%d/%s", row.Size, m.File.SHA256)
 		}
 	}

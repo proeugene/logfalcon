@@ -129,6 +129,23 @@ func readStatusFile(path string) ([]byte, error) {
 	return data, nil
 }
 
+const configRejectionPrefix = "configuration_failed:"
+
+// ConfigRejectionHandler captures only an already completed result. If another
+// collector publishes during config loading, leave its status and any rejection
+// marker for it alone. The transfer ID also guards a change after the recheck.
+func ConfigRejectionHandler(path string) func() {
+	prior := ReadStatus(path)
+	if prior.State != "complete" && prior.State != "empty" {
+		return nil
+	}
+	return func() {
+		if current := ReadStatus(path); current.TransferID == prior.TransferID && current.State == prior.State {
+			writeRejection(path, configRejectionPrefix+prior.TransferID)
+		}
+	}
+}
+
 // A rejected plug-in does not own the transfer lock. Invalidate only the
 // result it observed, never a concurrent collector's active status.
 func recordRejectedStart(path string) {
@@ -136,7 +153,11 @@ func recordRejectedStart(path string) {
 	if prior.State != "complete" && prior.State != "empty" {
 		return
 	}
-	if err := writeStatusFile(path+".rejected", []byte(prior.TransferID)); err != nil {
+	writeRejection(path, prior.TransferID)
+}
+
+func writeRejection(path, marker string) {
+	if err := writeStatusFile(path+".rejected", []byte(marker)); err != nil {
 		slog.Error("cannot invalidate prior transfer result", "error", err)
 	}
 }
@@ -147,7 +168,7 @@ func ReadStatus(path string) Status {
 	if os.IsNotExist(err) {
 		return Status{State: "waiting", Message: "No transfer recorded this boot. Connect a controller."}
 	}
-	if err != nil || !jsoncheck.Unique(data) {
+	if err != nil || !jsoncheck.Status(data) {
 		return unknown
 	}
 	var s Status
@@ -165,6 +186,9 @@ func ReadStatus(path string) Status {
 			return unknown
 		}
 		rejected, err := readStatusFile(path + ".rejected")
+		if err == nil && string(rejected) == configRejectionPrefix+s.TransferID {
+			return Status{State: "error", ReasonCode: "configuration_failed", Message: "Configuration was rejected. Check the settings and reconnect the controller. No copy started."}
+		}
 		if err == nil && string(rejected) == s.TransferID {
 			return Status{State: "error", ReasonCode: "start_failed", Message: "The latest connection could not start a copy. Wait for other operations to finish and reconnect."}
 		}

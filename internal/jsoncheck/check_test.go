@@ -24,3 +24,16 @@ func TestStructuredInputs(t *testing.T) {
 		}
 	}
 }
+
+func TestOutcomeFlagsOnlyAtEvidencePaths(t *testing.T) {
+	for _, fields := range []string{`{}`, `{"erase_completed":false}`, `{"other":{"erase_attempted":null}}`} {
+		if !Manifest([]byte(fields)) || !Status([]byte(`{"saved_copy":`+fields+`}`)) {
+			t.Errorf("rejected %s", fields)
+		}
+	}
+	for _, fields := range []string{`{"ERASE_COMPLETED":null}`, `{"erase_attempted":null}`, `{"controller_data_retained":null}`, `{"erase_completed":"yes"}`} {
+		if !Unique([]byte(fields)) || !Status([]byte(fields)) || Manifest([]byte(fields)) || Status([]byte(`{"SAVED_COPY":`+fields+`}`)) {
+			t.Errorf("wrong scope for %s", fields)
+		}
+	}
+}

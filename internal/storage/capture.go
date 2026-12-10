@@ -121,11 +121,11 @@ func ReadManifest(storagePath, sessionID string) (*Manifest, error) {
 		return nil, err
 	}
 	defer func() { _ = session.Close() }()
-	var m Manifest
+	var m checkedManifest
 	if err := readCaptureJSON(session, ManifestFilename, 1<<20, &m); err != nil {
 		return nil, err
 	}
-	return &m, nil
+	return &m.Manifest, nil
 }
 
 // The full UID is already validated by the caller when deriving the pointer name.
@@ -139,12 +139,12 @@ func retainedCapture(storagePath, uid, sessionID string) (*CaptureReference, err
 		return nil, err
 	}
 	defer func() { _ = session.Close() }()
-	var m Manifest
+	var m checkedManifest
 	if err := readCaptureJSON(session, ManifestFilename, 1<<20, &m); err != nil {
 		return nil, err
 	}
-	if m.Version != 1 || m.FC.UID != uid || m.FC.Variant != "BTFL" || m.FC.BlackboxDevice != msp.BlackboxDeviceFlash || !m.ControllerDataRetained ||
-		m.EraseAttempted || m.EraseCompleted || m.File.Name != RawFlashFilename || m.File.Bytes <= 0 ||
+	if m.Version != 1 || m.FC.UID != uid || m.FC.Variant != "BTFL" || m.FC.BlackboxDevice != msp.BlackboxDeviceFlash ||
+		m.ControllerOutcome() != OutcomeRetained || m.File.Name != RawFlashFilename || m.File.Bytes <= 0 ||
 		!lowerHex(m.File.SHA256, sha256.Size) {
 		return nil, errors.New("capture reference lacks a retained Betaflight copy for this controller")
 	}

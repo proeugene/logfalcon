@@ -4,6 +4,31 @@ These changes are implemented in the source checkout. Automated tests use a fake
 MSP controller and temporary files. They do not establish Pi Wi-Fi, LED, serial,
 power-loss or image compatibility. Older release images may lack these changes.
 
+## 10 December 2026 reliability regressions
+
+The follow-up on Lenovo used fake serial traffic, the real collector CLI
+with temporary files, and HTTP requests against a test server. The uncached
+Go 1.27.4 race suite passed with 78.3% atomic statement coverage, including
+Linux installer integration. Vet, default and CGO-disabled lint, native and
+Linux ARM6, ARM64 and AMD64 builds passed.
+
+- [Controller identity](internal/sync/transfer_test.go) reproduced an erase
+  command in nine cases before the fix. Each now preserves the saved bytes
+  without sending erase. A full matching ID permits opted-in erase when the
+  other checks pass. Copy-only and dry-run cases still work without an ID.
+- [Outcome evidence](internal/web/outcome_test.go) covers all eight combinations
+  of attempt, completion and retention flags, legacy omissions, ambiguous JSON
+  and mismatched identity. The direct original download is checked byte for
+  byte when outcome metadata is ambiguous.
+- [Rejected starts](cmd/logfalcon/startup_test.go) exercise invalid serial
+  configuration after success or empty flash and during an active copy.
+  A [delayed rejection](internal/sync/status_test.go) cannot invalidate a newer
+  completion. Rejected TOML cannot redirect the marker to another path.
+
+On the exact image, check that a rejected connection replaces the old success
+on the dashboard and ACT LED. Verify the controller ID check with a test
+controller and backed-up data. No hardware acceptance was performed here.
+
 ## 9 December 2026 hardening candidate
 
 These checks ran on `lenovo-ai` before the hardening changes were committed.

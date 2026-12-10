@@ -54,7 +54,7 @@ type Manifest struct {
 type checkedManifest struct{ Manifest }
 
 func (m *checkedManifest) UnmarshalJSON(data []byte) error {
-	if !jsoncheck.Unique(data) || string(data) == "null" {
+	if !jsoncheck.Manifest(data) || string(data) == "null" {
 		return ErrUnpublishedSession
 	}
 	return json.Unmarshal(data, &m.Manifest)
@@ -362,7 +362,7 @@ func loadSession(root, fcDirName, sessDirName string) *Session {
 	if err != nil {
 		return nil
 	}
-	var m Manifest
+	var m checkedManifest
 	err = readCaptureJSON(session, ManifestFilename, 1<<20, &m)
 	_ = session.Close()
 	if err != nil {
@@ -394,7 +394,7 @@ func loadSession(root, fcDirName, sessDirName string) *Session {
 		SessionDir:            sessDirName,
 		Path:                  sessDirPath,
 		BBLPath:               bblPtr,
-		Manifest:              &m,
+		Manifest:              &m.Manifest,
 	}
 }
 

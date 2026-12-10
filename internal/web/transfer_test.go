@@ -20,7 +20,7 @@ func TestCompletedPanelIdentifiesExactSavedRecording(t *testing.T) {
 		{"erased", "Controller flash erased.", false, true, true},
 		{"unknown", "Controller retention is unconfirmed.", false, false, false},
 		{"erase-unconfirmed", "Controller erasure is unconfirmed.", false, true, false},
-		{"contradictory", "Controller erasure is unconfirmed.", true, true, true},
+		{"contradictory", "Controller outcome unknown.", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := lfSync.Status{State: "complete", Progress: 100, SavedCopy: &lfSync.SavedCopy{

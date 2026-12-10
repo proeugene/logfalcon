@@ -42,12 +42,20 @@ type wirePeer struct {
 	variant      string
 	onFirstRead  func() error
 	flashTotal   func() uint32
-	uidLength    int
+	uidRequests  int
+	uidReplies   [][]byte
 	onErase      func()
 }
 
 func (p *wirePeer) SetReadTimeout(d time.Duration) error { p.timeout = d; return nil }
 func (p *wirePeer) Close() error                         { return nil }
+func (p *wirePeer) ResetInputBuffer() error {
+	if p.fault == "flush-error" {
+		return io.ErrClosedPipe
+	}
+	p.pending = nil
+	return nil
+}
 func (p *wirePeer) Read(b []byte) (int, error) {
 	if p.fault == "disconnect" && p.requests > 0 {
 		return 0, io.ErrUnexpectedEOF
@@ -57,6 +65,10 @@ func (p *wirePeer) Read(b []byte) (int, error) {
 		return 0, nil
 	}
 	// Split frames across reads as a physical serial port does.
+	if p.fault == "queued-uid" {
+		// Leave the extra UID frame in the serial input queue after the summary.
+		b = b[:min(len(b), 22)]
+	}
 	if len(b) > 233 {
 		b = b[:233]
 	}
@@ -90,11 +102,14 @@ func (p *wirePeer) Write(b []byte) (int, error) {
 	case msp.MSPFCVersion:
 		payload = []byte{4, 5, 2}
 	case msp.MSPUID:
-		length := 12
-		if p.uidLength != 0 {
-			length = p.uidLength
+		p.uidRequests++
+		payload = bytes.Repeat([]byte{7}, 12)
+		if len(p.uidReplies) > 0 {
+			payload, p.uidReplies = p.uidReplies[0], p.uidReplies[1:]
+			if payload == nil {
+				return len(b), nil
+			}
 		}
-		payload = bytes.Repeat([]byte{7}, length)
 	case msp.MSPBlackboxConfig:
 		payload = []byte{1, 1, 1, 1, 0, 0, 0}
 		if p.fault == "sd-card" {
@@ -183,6 +198,11 @@ func (p *wirePeer) Write(b []byte) (int, error) {
 		response[len(response)-1] ^= 255
 	}
 	p.pending = append(p.pending, response...)
+	if p.fault == "queued-uid" && f.Code == msp.MSPDataflashSummary && p.requests > 0 {
+		stale := msp.EncodeV2(msp.MSPUID, bytes.Repeat([]byte{7}, 12))
+		stale[2] = '>'
+		p.pending = append(p.pending, stale...)
+	}
 	return len(b), nil
 }
 
@@ -369,6 +389,16 @@ func TestRunFailureNeverErases(t *testing.T) {
 func TestRunEraseRequiresOptIn(t *testing.T) {
 	o, p := transferFixture(t, 65537, "")
 	o.Config.EraseAfterSync = true
+	p.onErase = func() {
+		if p.uidRequests != 2 {
+			t.Errorf("erase dispatched after %d UID requests, want 2", p.uidRequests)
+		}
+		status := ReadStatus(o.Config.StatusPath)
+		if status.State != "erasing" || status.SavedCopy == nil ||
+			status.SavedCopy.ControllerUID != "070707070707070707070707" || !status.SavedCopy.EraseAttempted {
+			t.Errorf("status at erase dispatch is invalid: %+v", status)
+		}
+	}
 	if o.Run("fake") != ResultSuccess || p.eraseCount != 1 {
 		t.Fatal("explicit erase did not complete")
 	}
@@ -451,19 +481,70 @@ func TestInvalidFlashCapacityPreventsEmptyOrEraseSuccess(t *testing.T) {
 	}
 }
 
-func TestLargeUIDCannotInvalidateEraseStatus(t *testing.T) {
-	o, p := transferFixture(t, 4096, "")
-	o.Config.EraseAfterSync = true
-	p.uidLength = 9 * 1024
-	p.onErase = func() {
-		status := ReadStatus(o.Config.StatusPath)
-		if status.State != "erasing" || status.SavedCopy == nil ||
-			status.SavedCopy.ControllerUID != "unknown" || !status.SavedCopy.EraseAttempted {
-			t.Errorf("status at erase dispatch is invalid: %+v", status)
-		}
+func TestEraseRequiresMatchingControllerUID(t *testing.T) {
+	original := bytes.Repeat([]byte{7}, 12)
+	changed := bytes.Clone(original)
+	changed[11]++ // Same session directory prefix and flash sizes, different board.
+	oversized := bytes.Repeat([]byte{7}, 9*1024)
+	const known = "070707070707070707070707"
+	for _, tc := range []struct {
+		name, fault string
+		replies     [][]byte
+		wantUID     string
+	}{
+		{"initial timeout", "", [][]byte{nil}, "unknown"},
+		{"initial oversized", "", [][]byte{oversized}, "unknown"},
+		{"initial zero", "", [][]byte{make([]byte, 12)}, "unknown"},
+		{"initial unset", "", [][]byte{bytes.Repeat([]byte{0xff}, 12)}, "unknown"},
+		{"changed", "", [][]byte{original, changed}, known},
+		{"recheck timeout", "", [][]byte{original, nil}, known},
+		{"recheck oversized", "", [][]byte{original, oversized}, known},
+		{"queued old reply", "queued-uid", [][]byte{original, nil}, known},
+		{"flush failed", "flush-error", [][]byte{original}, known},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o, p := transferFixture(t, 4096, tc.fault)
+				o.Config.EraseAfterSync = true
+				p.uidReplies = tc.replies
+				result := o.Run("fake")
+				status := ReadStatus(o.Config.StatusPath)
+				if result != ResultError || p.eraseCount != 0 || status.State != "error" || status.ReasonCode != "erase_identity_unconfirmed" {
+					t.Fatalf("result=%v erases=%d status=%+v", result, p.eraseCount, status)
+				}
+				saved := status.SavedCopy
+				if saved == nil || saved.ControllerUID != tc.wantUID || saved.EraseAttempted || saved.EraseCompleted {
+					t.Fatalf("incorrect saved copy: %+v", saved)
+				}
+				manifest, err := storage.ReadManifest(o.Config.StoragePath, saved.SessionID)
+				if err != nil || manifest.FC.UID != tc.wantUID || manifest.EraseAttempted || manifest.EraseCompleted {
+					t.Fatalf("incorrect manifest: %+v, %v", manifest, err)
+				}
+				data, err := os.ReadFile(filepath.Join(o.Config.StoragePath, saved.SessionID, storage.RawFlashFilename))
+				if err != nil || !bytes.Equal(data, p.data) {
+					t.Fatalf("original recording not preserved: %v", err)
+				}
+			})
+		})
 	}
-	if result := o.Run("fake"); result != ResultSuccess || p.eraseCount != 1 || GetStatus().State != "complete" {
-		t.Fatalf("result=%v erase commands=%d status=%+v", result, p.eraseCount, GetStatus())
+}
+
+func TestUnknownUIDStillAllowsCollection(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		t.Run(fmt.Sprintf("dryRun=%t", dryRun), func(t *testing.T) {
+			o, p := transferFixture(t, 4096, "")
+			p.uidReplies = [][]byte{{}}
+			o.DryRun, o.Config.EraseAfterSync = dryRun, dryRun
+			want := ResultSuccess
+			if dryRun {
+				want = ResultDryRun
+			}
+			result := o.Run("fake")
+			saved := GetStatus().SavedCopy
+			if result != want || p.uidRequests != 1 || p.eraseCount != 0 || saved == nil || saved.ControllerUID != "unknown" || !saved.ControllerDataRetained {
+				t.Fatalf("result=%v UID requests=%d erases=%d copy=%+v", result, p.uidRequests, p.eraseCount, saved)
+			}
+		})
 	}
 }
 

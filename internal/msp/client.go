@@ -230,8 +230,11 @@ func parseFCVersion(payload []byte) (string, error) {
 	return fmt.Sprintf("%d.%d.%d", major, payload[1], payload[2]), nil
 }
 
-// GetUID returns the 12-byte board UID as a hex string.
+// GetUID returns the 12-byte board UID as a hex string, rejecting unset IDs.
 func (c *Client) GetUID() (string, error) {
+	// Request discards complete pending UID replies. Also discard any
+	// incomplete frame that began before this identity check.
+	c.decoder.reset()
 	f, err := c.Request(MSPUID, nil)
 	if err != nil {
 		return "", err
@@ -239,7 +242,11 @@ func (c *Client) GetUID() (string, error) {
 	if len(f.Payload) != 12 {
 		return "", &Error{Message: "MSP_UID payload must be 12 bytes"}
 	}
-	return hex.EncodeToString(f.Payload), nil
+	uid := hex.EncodeToString(f.Payload)
+	if uid == "000000000000000000000000" || uid == "ffffffffffffffffffffffff" {
+		return "", &Error{Message: "MSP_UID is unset"}
+	}
+	return uid, nil
 }
 
 // GetBlackboxConfig returns the blackbox device type.

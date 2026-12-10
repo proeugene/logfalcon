@@ -54,6 +54,7 @@ func TestReadStatusRejectsDamagedCompletion(t *testing.T) {
 		append(bytes.Clone(good), bytes.Repeat([]byte(" "), 16384)...),
 		missingIdentity,
 		append([]byte(`{"STATE":"error",`), good[1:]...),
+		append([]byte(`{"saved_copy":{"erase_attempted":null,"controller_data_retained":true},`), good[1:]...),
 	} {
 		if err := os.WriteFile(path, contents, 0644); err != nil {
 			t.Fatal(err)
@@ -160,5 +161,32 @@ func TestRejectedStartInvalidatesOnlyPreviousSuccess(t *testing.T) {
 				t.Fatal("fresh success hidden by earlier rejection")
 			}
 		})
+	}
+}
+
+func TestDelayedConfigRejectionPreservesNewerResult(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "status.json")
+	ConfigureStatus(path)
+	defer ConfigureStatus("")
+	if err := BeginTransfer("prior"); err != nil {
+		t.Fatal(err)
+	}
+	SetStatus("complete", 100, "previous")
+	reject := ConfigRejectionHandler(path)
+	if reject == nil {
+		t.Fatal("missing handler for previous result")
+	}
+	if err := BeginTransfer("concurrent"); err != nil {
+		t.Fatal(err)
+	}
+	SetStatus("empty", 100, "recent")
+	reject()
+	if got := ReadStatus(path); got.State != "empty" || got.Message != "recent" {
+		t.Fatalf("newer result was hidden: %+v", got)
+	}
+	recordRejectedStart(path)
+	reject()
+	if got := ReadStatus(path); got.ReasonCode != "start_failed" {
+		t.Fatalf("newer rejection was lost: %+v", got)
 	}
 }

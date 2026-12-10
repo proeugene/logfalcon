@@ -47,7 +47,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 		s.sendError(w, r, 503, "A recording check is running. Try again shortly.")
 		return
 	}
-	m, err := readExtractionManifest(s.storagePath, id)
+	m, err := storage.ReadManifest(s.storagePath, id)
 	if err != nil {
 		s.sendError(w, r, 404, "Cannot read the saved manifest. Check this copy in Recordings.")
 		return
@@ -118,7 +118,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 	}
 	b.WriteString("</section>")
 	if !mismatch {
-		b.WriteString(checkedCapacity(m, report, eligible))
+		b.WriteString(checkedCapacity(id, m, report, eligible))
 	}
 	fmt.Fprintf(&b, `<a class="text-link" href="%s">Recording details</a></aside></div>`, esc(recordingURL(id)))
 	s.sendHTML(w, r, 200, renderShell("Blackbox Viewer", "dashboard", s.Version, b.String(), explorerJS))

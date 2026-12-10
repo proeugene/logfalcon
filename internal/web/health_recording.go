@@ -33,7 +33,7 @@ func (s *Server) handleRecordingHealth(w http.ResponseWriter, r *http.Request) {
 		s.sendError(w, r, 503, "Another recording check is running. Try again shortly.")
 		return
 	}
-	m, err := readExtractionManifest(s.storagePath, id)
+	m, err := storage.ReadManifest(s.storagePath, id)
 	if err != nil {
 		s.sendError(w, r, 404, "Saved recording manifest unavailable.")
 		return
@@ -52,7 +52,7 @@ func (s *Server) handleRecordingHealth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref, config := s.healthReference(id, m)
-	s.sendHTML(w, r, 200, renderRecordingHealth(s.Version, id, report, ref, config, checkedCapacity(m, report, eligible)))
+	s.sendHTML(w, r, 200, renderRecordingHealth(s.Version, id, report, ref, config, checkedCapacity(id, m, report, eligible)))
 }
 
 // Read from a pinned file, bounding allocation before converting to int on ARM.
@@ -96,7 +96,7 @@ func (s *Server) healthReference(id string, m *storage.Manifest) (string, map[st
 	if err != nil || prior.FC.UID != uid || prior.FC.Variant != m.FC.Variant || prior.File.Bytes != check.Comparison.ReferenceBytes || len(prior.Recordings) == 0 {
 		return "", nil
 	}
-	if !prior.ControllerDataRetained || prior.EraseAttempted || prior.EraseCompleted || prior.FC.BlackboxDevice != msp.BlackboxDeviceFlash {
+	if prior.ControllerOutcomeFor(controller) != storage.OutcomeRetained || prior.FC.BlackboxDevice != msp.BlackboxDeviceFlash {
 		return "", nil
 	}
 	digest := prior.File.SHA256

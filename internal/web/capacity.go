@@ -9,7 +9,7 @@ import (
 	"github.com/proeugene/logfalcon/internal/storage"
 )
 
-func capacityHTML(m *storage.Manifest, report recordinghealth.Report) string {
+func capacityHTML(m *storage.Manifest, report recordinghealth.Report, result storage.ControllerOutcome) string {
 	const start = `<section class="panel form-panel"><h2>Controller flash at collection</h2>`
 	const end = `<p>Historical snapshot only. Later recording or erasure changes the available space.</p></section>`
 	if m == nil || m.File.Bytes <= 0 || int64(m.FC.FlashTotalBytes) < m.File.Bytes {
@@ -21,9 +21,11 @@ func capacityHTML(m *storage.Manifest, report recordinghealth.Report) string {
 	b.WriteString(start)
 	fmt.Fprintf(&b, "<p>%d bytes used · %d bytes free · %d bytes total</p>", used, free, total)
 	switch {
-	case m.EraseCompleted:
+	case result == storage.OutcomeUnknown:
+		b.WriteString("<p>Controller outcome unknown. Remaining recording time unknown.</p>")
+	case result == storage.OutcomeErased:
 		b.WriteString("<p>Erase completed after this snapshot. Remaining recording time unknown.</p>")
-	case m.EraseAttempted || !m.ControllerDataRetained:
+	case result != storage.OutcomeRetained:
 		b.WriteString("<p>Retention after collection is unconfirmed. Remaining recording time unknown.</p>")
 	case free == 0:
 		b.WriteString("<p>The controller reported no free space.</p>")

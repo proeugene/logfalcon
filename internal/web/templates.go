@@ -301,18 +301,19 @@ func sessionDate(s *storage.Session) string {
 	}
 	return strings.ReplaceAll(s.SessionDir, "_", " ")
 }
-func outcome(s *storage.Session) (string, string, string) {
-	m := s.Manifest
-	if m != nil && m.EraseCompleted {
+func outcome(result storage.ControllerOutcome) (string, string, string) {
+	switch result {
+	case storage.OutcomeErased:
 		return "erased", "FC erased", "The manifest records a completed controller erase."
-	}
-	if m != nil && m.EraseAttempted {
+	case storage.OutcomeEraseUnconfirmed:
 		return "unconfirmed", "Erase unconfirmed", "An erase was attempted; completion was not confirmed."
-	}
-	if m != nil && m.ControllerDataRetained {
+	case storage.OutcomeRetained:
 		return "retained", "Controller data retained", "The manifest records copying without an erase attempt."
+	case storage.OutcomeNotRecorded:
+		return "no-erase", "No erase recorded", "The manifest does not record a confirmed retention or erase outcome."
+	default:
+		return "unknown", "Outcome unknown", "The saved metadata cannot confirm what happened to the controller data."
 	}
-	return "no-erase", "No erase recorded", "The manifest does not record a confirmed retention or erase outcome."
 }
 func RenderSessions(sessions []*storage.Session) string {
 	if len(sessions) == 0 {
@@ -323,7 +324,7 @@ func RenderSessions(sessions []*storage.Session) string {
 	var b strings.Builder
 	b.WriteString(`<div class="session-list" id="session-list">`)
 	for _, s := range ordered {
-		cls, label, tip := outcome(s)
+		cls, label, tip := outcome(s.Manifest.ControllerOutcomeFor(s.FCDir))
 		size := int64(0)
 		api := "?"
 		sha := ""

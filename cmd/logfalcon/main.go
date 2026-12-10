@@ -124,6 +124,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Only a serial invocation can supersede an earlier collection. Snapshot
+	// before loading TOML so a slow rejection cannot hide a later completion.
+	var rejectConfig func()
+	if serialPort != "" && !webMode && !ledStatus && diagnosticAction == "" {
+		rejectConfig = lfsync.ConfigRejectionHandler(startupStatusPath())
+	}
 	cfg, err := config.Load(configPath)
 	// Record rejected configuration in the same structured journal as transfer outcomes.
 	diagnostics.ConfigureLogging(cfg != nil && cfg.DebugLogging, Version, BuildCommit)
@@ -158,6 +164,9 @@ func main() {
 	}
 	if err != nil {
 		slog.Error("configuration rejected; no transfer started", "error", err)
+		if rejectConfig != nil {
+			rejectConfig()
+		}
 		if ledStatus {
 			runErrorLED()
 		}
@@ -210,6 +219,19 @@ func main() {
 		slog.Error("sync failed")
 		os.Exit(1)
 	}
+}
+
+// startupStatusPath is independent of the file being validated. A custom
+// installation can supply the known reader path in the collector's service
+// environment. This does not override status_path for a valid configuration.
+func startupStatusPath() string {
+	if path, ok := os.LookupEnv("LOGFALCON_STARTUP_STATUS_PATH"); ok {
+		if filepath.IsAbs(path) {
+			return path
+		}
+		slog.Warn("ignoring non-absolute LOGFALCON_STARTUP_STATUS_PATH")
+	}
+	return config.Default().StatusPath
 }
 
 // Give Run a chance to retain partial evidence and publish the failure.

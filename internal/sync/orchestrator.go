@@ -342,7 +342,11 @@ func (o *Orchestrator) run(portPath string) (SyncResult, error) {
 		setFailure("erase_skipped", "Copy saved. Could not confirm an unchanged flash size before erase. Wait for logging to stop and reconnect.")
 		return ResultError, err
 	}
-	// The controller round trip may outlive the saved file or its metadata.
+	if err := confirmEraseIdentity(port, client, fcInfo.UID); err != nil {
+		setFailure("erase_identity_unconfirmed", "Copy saved. Could not confirm the same controller is connected. Controller erase was skipped.")
+		return ResultError, err
+	}
+	// The controller round trips may outlive the saved file or its metadata.
 	if err := writer.CheckPublished(cfg.StoragePath, sessionDir, storageInfo); err != nil {
 		setFailure("storage_failed", "The saved copy could not be confirmed. Controller erase was skipped.")
 		return ResultError, err
@@ -397,6 +401,26 @@ func (o *Orchestrator) run(portPath string) (SyncResult, error) {
 	}
 	SetStatus("complete", 100, "Sync complete — safe to unplug and fly again.")
 	return ResultSuccess, nil
+}
+
+// A matching flash size alone cannot distinguish two controllers. Only a
+// fresh full UID can confirm the identity observed before the copy.
+func confirmEraseIdentity(port goSerial.Port, client *msp.Client, original string) error {
+	if original == "" || original == "unknown" {
+		return errors.New("original controller UID unavailable")
+	}
+	// Discard unread serial data as well as the frames GetUID clears in memory.
+	if err := port.ResetInputBuffer(); err != nil {
+		return fmt.Errorf("clear input before controller UID recheck: %w", err)
+	}
+	uid, err := client.GetUID()
+	if err != nil {
+		return fmt.Errorf("recheck controller UID: %w", err)
+	}
+	if uid != original {
+		return errors.New("controller UID changed during copy")
+	}
+	return nil
 }
 
 // Called with the transfer lock held and before any serial access.

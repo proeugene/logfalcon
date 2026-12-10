@@ -138,16 +138,3 @@ func readLibrarySession(dir *os.Root, row *Session, budget *int64) error {
 	}
 	return nil
 }
-
-// LibraryEvidence checks the recorded identity and outcome without rehashing
-// any BBL. A readable legacy entry can still be listed without this evidence.
-func (s *Session) LibraryEvidence() bool {
-	m := s.Manifest
-	if m == nil || !m.publishedFor(s.FCDir) || m.FC.Variant != "BTFL" {
-		return false
-	}
-	if _, err := captureReferenceName(m.FC.UID); err != nil {
-		return false
-	}
-	return (!m.EraseCompleted || m.EraseAttempted) && (!m.ControllerDataRetained || !m.EraseAttempted)
-}

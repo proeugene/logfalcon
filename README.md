@@ -65,7 +65,7 @@ The [archive and incremental copy experiments](docs/ENHANCEMENTS.md) also run of
 
 One Go binary runs the USB copier, web dashboard and status LED as separate Linux services. Restart the dashboard during a transfer and the copy carries on. When the dashboard comes back, it reads the latest progress from the same status file as the LED. [Architecture](docs/ARCHITECTURE.md#one-binary-separate-processes)
 
-The copier counts the incoming bytes and compares their SHA-256 with a reread of the saved file. If you enable erasure, it saves the file and manifest to disk, then asks the controller for its flash usage again. If the size has changed or the controller can’t confirm it’s ready, LogFalcon keeps the copy and skips erasure. [Copy and recovery design](docs/ARCHITECTURE.md#copy-and-recovery-ordering) · [Test this behaviour](internal/sync/transfer_test.go)
+The copier counts the incoming bytes and compares their SHA-256 with a reread of the saved file. If you enable erasure, it saves the file and manifest to disk, then checks controller identity, readiness and flash sizes again. If the controller ID is missing or has changed, the flash sizes have changed or the controller is no longer ready, LogFalcon keeps the copy and skips erasure. [Copy and recovery design](docs/ARCHITECTURE.md#copy-and-recovery-ordering) · [Test this behaviour](internal/sync/transfer_test.go)
 
 With Go 1.27, run `make build` for a native binary or `make test` for the race-enabled suite. The tests run without a Pi. [Contributing](CONTRIBUTING.md) · [Protocol fixtures](internal/msp/testdata/README.md) · [AI-assisted development](docs/AI_ASSISTED_DEVELOPMENT.md) · [Signed offline updates](docs/OFFLINE_UPDATES.md)
 

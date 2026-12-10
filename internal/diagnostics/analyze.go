@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"github.com/proeugene/logfalcon/internal/storage"
 	collector "github.com/proeugene/logfalcon/internal/sync"
 )
 
@@ -19,26 +20,27 @@ type Report struct {
 type guidance struct{ summary, action string }
 
 var failures = map[string]guidance{
-	"unsupported_controller": {"The collector rejected this controller type.", "Check compatibility. Automatic iNav collection is disabled."},
-	"unsupported_firmware":   {"The firmware failed the compatibility check.", "Check the supported firmware and API versions before retrying."},
-	"fc_sd_card":             {"The controller reports SD card recording.", "Read the controller’s SD card directly. LogFalcon collects internal flash."},
-	"blackbox_not_flash":     {"Blackbox is not configured for internal flash.", "Check the Blackbox storage setting and locate the existing logs before changing it."},
-	"flash_busy":             {"The controller reported busy flash.", "Wait for recording and other flash operations to finish before reconnecting."},
-	"flash_unsupported":      {"The internal flash check failed.", "Check the storage type and reported capacity in the controller configuration."},
-	"controller_not_ready":   {"The controller did not complete the readiness checks.", "Check controller power and the USB data connection before reconnecting."},
-	"serial_unavailable":     {"The collector could not use the serial connection.", "Check the USB data port and cable. Close other software using the controller."},
-	"storage_full":           {"There was insufficient free space for the copy and storage reserve.", "Keep the controller data. Back up existing recordings and check free space before retrying."},
-	"storage_failed":         {"The appliance could not complete a storage operation.", "Preserve the source and partial files. Check the Pi SD card, free space and filesystem before retrying."},
-	"copy_failed":            {"The transfer failed before completion was confirmed.", "Keep the source data. Check the USB data cable, power and appliance storage before starting a fresh copy."},
-	"verification_failed":    {"Saved-copy consistency could not be confirmed.", "Keep the controller data and partial file. Check the appliance storage before making a fresh copy."},
-	"copy_interrupted":       {"The transfer stopped reporting progress or its process exited.", "Check whether a copy is still running. Preserve partial files and retry only when idle."},
-	"start_failed":           {"The latest connection could not start a copy.", "Wait for other operations to finish and reconnect the controller."},
-	"status_unavailable":     {"The shared transfer status could not be confirmed.", "Check the dashboard and saved recordings before disconnecting or attempting another copy."},
-	"update_recovery":        {"Software recovery blocked collection.", "Check Software update. Wait for recovery to finish before reconnecting."},
-	"erase_skipped":          {"The collector could not confirm unchanged flash before erasure.", "Download the saved recording. Once logging has stopped, check for additional data and collect it."},
-	"erase_unconfirmed":      {"The controller erase outcome is unknown.", "Preserve and check the saved recording. Inspect the controller’s storage before changing it or recording again."},
-	"configuration_failed":   {"Configuration or startup validation failed.", "Check the boot settings and application configuration. Preserve existing settings and correct the reported fault."},
-	"transfer_locked":        {"The transfer lock was unavailable.", "Check for a copy, update or pending shutdown before reconnecting."},
+	"unsupported_controller":     {"The collector rejected this controller type.", "Check compatibility. Automatic iNav collection is disabled."},
+	"unsupported_firmware":       {"The firmware failed the compatibility check.", "Check the supported firmware and API versions before retrying."},
+	"fc_sd_card":                 {"The controller reports SD card recording.", "Read the controller’s SD card directly. LogFalcon collects internal flash."},
+	"blackbox_not_flash":         {"Blackbox is not configured for internal flash.", "Check the Blackbox storage setting and locate the existing logs before changing it."},
+	"flash_busy":                 {"The controller reported busy flash.", "Wait for recording and other flash operations to finish before reconnecting."},
+	"flash_unsupported":          {"The internal flash check failed.", "Check the storage type and reported capacity in the controller configuration."},
+	"controller_not_ready":       {"The controller did not complete the readiness checks.", "Check controller power and the USB data connection before reconnecting."},
+	"serial_unavailable":         {"The collector could not use the serial connection.", "Check the USB data port and cable. Close other software using the controller."},
+	"storage_full":               {"There was insufficient free space for the copy and storage reserve.", "Keep the controller data. Back up existing recordings and check free space before retrying."},
+	"storage_failed":             {"The appliance could not complete a storage operation.", "Preserve the source and partial files. Check the Pi SD card, free space and filesystem before retrying."},
+	"copy_failed":                {"The transfer failed before completion was confirmed.", "Keep the source data. Check the USB data cable, power and appliance storage before starting a fresh copy."},
+	"verification_failed":        {"Saved-copy consistency could not be confirmed.", "Keep the controller data and partial file. Check the appliance storage before making a fresh copy."},
+	"copy_interrupted":           {"The transfer stopped reporting progress or its process exited.", "Check whether a copy is still running. Preserve partial files and retry only when idle."},
+	"start_failed":               {"The latest connection could not start a copy.", "Wait for other operations to finish and reconnect the controller."},
+	"status_unavailable":         {"The shared transfer status could not be confirmed.", "Check the dashboard and saved recordings before disconnecting or attempting another copy."},
+	"update_recovery":            {"Software recovery blocked collection.", "Check Software update. Wait for recovery to finish before reconnecting."},
+	"erase_identity_unconfirmed": {"The copy was saved. Controller identity could not be confirmed, so erasure was skipped.", "Download and verify the saved copy. Check the connected controller’s ID before retrying."},
+	"erase_skipped":              {"The collector could not confirm unchanged flash before erasure.", "Download the saved recording. Once logging has stopped, check for additional data and collect it."},
+	"erase_unconfirmed":          {"The controller erase outcome is unknown.", "Preserve and check the saved recording. Inspect the controller’s storage before changing it or recording again."},
+	"configuration_failed":       {"Configuration or startup validation failed.", "Check the boot settings and application configuration. Preserve existing settings and correct the reported fault."},
+	"transfer_locked":            {"The transfer lock was unavailable.", "Check for a copy, update or pending shutdown before reconnecting."},
 }
 
 func finding(code, severity, summary, evidence, action string) Report {
@@ -87,15 +89,17 @@ func AnalyzeStatus(s collector.Status) Report {
 	}
 	if saved != nil && saved.Bytes > 0 {
 		r.Evidence = append(r.Evidence, "The status references a saved copy.")
-		switch {
-		case saved.EraseAttempted && !saved.EraseCompleted:
+		switch storage.InterpretOutcome(saved.EraseAttempted, saved.EraseCompleted, saved.ControllerDataRetained) {
+		case storage.OutcomeUnknown:
+			r.Evidence = append(r.Evidence, "The controller outcome flags conflict. Check the controller directly.")
+		case storage.OutcomeEraseUnconfirmed:
 			r.Evidence = append(r.Evidence, "An erase attempt was recorded without confirmation.")
 			if !s.Active() {
 				r.Action = failures["erase_unconfirmed"].action
 			}
-		case saved.ControllerDataRetained && !saved.EraseAttempted && !saved.EraseCompleted:
+		case storage.OutcomeRetained:
 			r.Evidence = append(r.Evidence, "The controller data was reported retained.")
-		case saved.EraseCompleted && saved.EraseAttempted && !saved.ControllerDataRetained:
+		case storage.OutcomeErased:
 			r.Evidence = append(r.Evidence, "Controller erasure was reported complete.")
 		}
 	}
@@ -110,5 +114,6 @@ func consistentCompletion(s collector.Status) bool {
 	if s.TransferID == "" || c == nil || c.SessionID == "" || c.Bytes <= 0 || int64(s.BytesCopied) != c.Bytes || s.TotalBytes != s.BytesCopied {
 		return false
 	}
-	return c.EraseAttempted == c.EraseCompleted && c.EraseAttempted != c.ControllerDataRetained
+	outcome := storage.InterpretOutcome(c.EraseAttempted, c.EraseCompleted, c.ControllerDataRetained)
+	return outcome == storage.OutcomeRetained || outcome == storage.OutcomeErased
 }

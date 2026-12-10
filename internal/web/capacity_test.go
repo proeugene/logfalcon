@@ -17,7 +17,7 @@ func TestCapacitySnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.File.Bytes = 10
-		if html := capacityHTML(&m, recordinghealth.Report{}); !strings.Contains(html, "no usable flash total") {
+		if html := capacityHTML(&m, recordinghealth.Report{}, m.ControllerOutcome()); !strings.Contains(html, "no usable flash total") {
 			t.Fatal(html)
 		}
 	}
@@ -27,7 +27,7 @@ func TestCapacitySnapshot(t *testing.T) {
 		want                 string
 	}{{false, false, "unconfirmed"}, {true, false, "unconfirmed"}, {true, true, "Erase completed"}} {
 		m.EraseAttempted, m.EraseCompleted = tc.attempted, tc.completed
-		html := capacityHTML(&m, recordinghealth.Report{})
+		html := capacityHTML(&m, recordinghealth.Report{}, m.ControllerOutcome())
 		if !strings.Contains(html, "10 bytes used · 90 bytes free · 100 bytes total") || !strings.Contains(html, tc.want) {
 			t.Fatal(html)
 		}
@@ -53,7 +53,7 @@ func TestCapacityForecast(t *testing.T) {
 	m.File.Bytes = int64(len(data))
 	m.FC.FlashTotalBytes = storage.FlashCapacity(len(data) + 10000)
 	report := recordinghealth.Inspect(data, false)
-	if got := capacityHTML(m, report); !strings.Contains(got, "26–90 seconds") {
+	if got := capacityHTML(m, report, m.ControllerOutcome()); !strings.Contains(got, "26–90 seconds") {
 		t.Fatal(got)
 	}
 	for name, alter := range map[string]func(*recordinghealth.Report){
@@ -71,7 +71,7 @@ func TestCapacityForecast(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := recordinghealth.Inspect(data, false)
 			alter(&r)
-			if got := capacityHTML(m, r); !strings.Contains(got, "Remaining recording time unknown") {
+			if got := capacityHTML(m, r, m.ControllerOutcome()); !strings.Contains(got, "Remaining recording time unknown") {
 				t.Fatal(got)
 			}
 		})

@@ -4,6 +4,16 @@ All notable changes to LogFalcon are documented here.
 
 ## Unreleased
 
+### 10 December 2026 — transfer reliability
+
+- Keep the saved copy and skip automatic erase if a fresh controller ID
+  cannot be matched to the original.
+- Treat contradictory erase and retention flags as unknown across views.
+  Reject ambiguous manifest evidence while keeping readable recordings available.
+- Report rejected serial configuration instead of showing a previous success.
+  Active and subsequent transfers keep their own status. See the
+  [custom status path instructions](docs/ARCHITECTURE.md).
+
 ### 9 December 2026 — development candidate
 
 These changes follow `v0.5.0-beta.1`. The candidate has no release tag or

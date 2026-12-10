@@ -19,11 +19,16 @@ Web and LED processes read that file rather than separate Go globals. A missing
 file means waiting, a stale active writer means interrupted, and unreadable
 status means completion is unconfirmed. A failed publication aborts copying or
 prevents erase and makes the process fail. The writer and reader enforce the
-same 16 KiB limit. When a connection cannot acquire the lock or start status
-publication, the collector tries to mark the previous terminal result as stale
-in a sibling .rejected file. The marker identifies just that transfer and
-leaves active and subsequent copies alone. If the runtime directory itself
-cannot be written, even the rejection marker can fail. Check the journal
+same 16 KiB limit. When a serial connection fails configuration validation,
+cannot acquire the lock or cannot start status publication, the collector
+tries to mark the previous successful or empty result as stale in a sibling
+.rejected file. The marker identifies just that transfer and
+leaves active and subsequent copies alone. Before configuration validation,
+the collector uses the default status path. For a custom `status_path`,
+set `LOGFALCON_STARTUP_STATUS_PATH` to that same absolute path in the serial
+service environment so a rejected configuration can invalidate prior success.
+The collector never trusts a path from rejected configuration. If the
+runtime directory cannot be written, even the rejection marker can fail. Check the journal
 when the display does not respond to a new connection. Tests: [shared status](../internal/sync/status_test.go)
 and [transfer failures](../internal/sync/transfer_test.go).
 
@@ -54,7 +59,9 @@ Start at [main.go](../cmd/logfalcon/main.go) and [Orchestrator.Run](../internal/
 5. Rename to `raw_flash.bbl`, sync directory entries, then durably write the
    manifest. If erasure is enabled, ask the controller for a fresh flash summary.
    A busy controller, changed used size or capacity, or unreadable summary
-   prevents the erase. Check the visible file identity, size and modification
+   prevents the erase. Require a fresh valid controller UID matching the one
+   read at detection. An unknown or changed identity still allows a saved
+   copy, but blocks automatic erasure. Check the visible file identity, size and modification
    time and match the manifest to the saved digest and controller again.
    This catches truncation and replacement. It cannot detect every in-place
    change or prevent a hardware failure after verification.
@@ -62,6 +69,12 @@ Start at [main.go](../cmd/logfalcon/main.go) and [Orchestrator.Run](../internal/
    or detect a same-length change on the controller.
    Record erase attempted before sending it; record completion only after the
    controller reports ready and empty with the same nonzero capacity. Dry run always skips erasure.
+
+Recordings, Library, capacity estimates and transfer status use the same
+controller outcome rules. Confirmation requires an attempted and completed
+erase with no retention claim. Conflicting flags give an unknown outcome.
+Duplicate manifest keys invalidate the evidence. The original recording
+remains available for inspection.
 
 USB/storage errors retain partial evidence, report failure and leave flash
 untouched. A power cut may lose recent events; filesystem sync reduces exposure
@@ -269,8 +282,9 @@ to the browser. Reconnection and the effective settings page confirm application
 
 The dashboard polls shared status and fetches a saved-session fragment once per
 new completed transfer. New cards are inserted without replacing existing
-controls/details/download anchors. Manifests explicitly record data retention
-when erase was skipped; older manifests without that outcome remain unconfirmed.
+controls/details/download anchors. Copy-only and dry-run manifests explicitly record data
+retention. A failed pre-erase check leaves the saved copy without a confirmed
+controller outcome. Older manifests without outcome flags remain unconfirmed.
 Saved-file consistency remains distinct from a controller checksum.
 
 Shared status identifies the exact saved session, controller UID, byte count and

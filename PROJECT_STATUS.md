@@ -1,11 +1,16 @@
 # LogFalcon project status
 
-**9 December 2026 · Unreleased development candidate**
+**10 December 2026 · Unreleased development candidate**
 
 The pilot workflows and reliability changes are implemented and have passed
 local software checks. **The next milestone is to build and inspect one SD
 image, then test that exact image on both Pi Zero W and Pi Zero 2 W.** Neither
 board has completed physical acceptance for this candidate.
+
+The [three reliability findings](docs/RUST_REWRITE_PLAN.md#before-using-go-as-the-reference)
+now have fixes and [regression tests](DEVELOPMENT_TESTING.md#10-december-2026-reliability-regressions)
+for controller identity, conflicting erase evidence and stale completion after
+configuration rejection.
 
 This snapshot covers the hardening candidate developed from `bbfcf6a`.
 There is no candidate image or release tag. Existing cards do not acquire

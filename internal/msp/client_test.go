@@ -88,6 +88,32 @@ func TestGetUID(t *testing.T) {
 	}
 }
 
+func TestGetUIDRejectsUnsetIdentity(t *testing.T) {
+	for _, fill := range []byte{0, 0xff} {
+		c, _ := newTestClient(makeV1Response(MSPUID, bytes.Repeat([]byte{fill}, 12)))
+		if uid, err := c.GetUID(); uid != "" || err == nil {
+			t.Errorf("accepted unset UID filled with %02x", fill)
+		}
+	}
+}
+
+func TestGetUIDIgnoresBufferedReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stale := makeV1Response(MSPUID, bytes.Repeat([]byte{7}, 12))
+		// The previous read included both a complete and a partial UID reply.
+		data := makeV1Response(MSPAPIVersion, []byte{0, 1, 46})
+		data = append(data, stale...)
+		c, port := newTestClient(append(data, stale[:8]...))
+		if _, _, err := c.GetAPIVersion(); err != nil {
+			t.Fatal(err)
+		}
+		port.readBuf.Write(stale[8:])
+		if uid, err := c.GetUID(); uid != "" || err == nil {
+			t.Fatal("accepted a buffered UID without a fresh reply")
+		}
+	})
+}
+
 func TestGetUIDRejectsWrongPayloadLength(t *testing.T) {
 	for _, length := range []int{0, 11, 13, 9 * 1024} {
 		payload := bytes.Repeat([]byte{7}, length)

@@ -332,6 +332,9 @@ func TestSessionEraseOutcomes(t *testing.T) {
 				SessionID:  "fc_BTFL_uid-abc12345/2026-10-02_120000",
 				SessionDir: "2026-10-02_120000",
 				Manifest: &storage.Manifest{
+					Version:        1,
+					FC:             storage.ManifestFC{Variant: "BTFL", UID: "abc123450000000000000001"},
+					File:           storage.ManifestFile{Name: storage.RawFlashFilename, Bytes: 3, SHA256: strings.Repeat("a", 64)},
 					EraseAttempted: tc.attempted,
 					EraseCompleted: tc.completed,
 				},

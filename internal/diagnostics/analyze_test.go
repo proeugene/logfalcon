@@ -59,6 +59,19 @@ func TestStatusEvidence(t *testing.T) {
 	}
 }
 
+func TestConflictingControllerEvidence(t *testing.T) {
+	s := collector.Status{State: "complete", TransferID: sensitive, BytesCopied: 42, TotalBytes: 42,
+		SavedCopy: &collector.SavedCopy{Bytes: 42, SessionID: sensitive, EraseCompleted: true}}
+	for _, flags := range [][3]bool{{false, true, false}, {false, true, true}, {true, false, true}, {true, true, true}} {
+		s.SavedCopy.EraseAttempted, s.SavedCopy.EraseCompleted, s.SavedCopy.ControllerDataRetained = flags[0], flags[1], flags[2]
+		r := AnalyzeStatus(s)
+		checkReport(t, r, "incomplete_evidence")
+		if !strings.Contains(strings.Join(r.Evidence, " "), "flags conflict") {
+			t.Fatalf("flags %v: %+v", flags, r)
+		}
+	}
+}
+
 const success = `{"msg":"copy checkpoint","transfer_id":"a","checkpoint":"finished","result":0,"state":"complete"}`
 const failed = `{"msg":"copy checkpoint","transfer_id":"b","checkpoint":"finished","result":2,"state":"error","reason_code":"storage_full"}`
 
@@ -69,6 +82,7 @@ func TestLatestTransfer(t *testing.T) {
 		{success + "\n" + `[  1.0] logfalcon logfalcon[123]: {"msg":"starting web server","version":"a","version":"a"}`, "complete"},
 		{success + "\n" + `{"msg":"starting sync","version":"a","version":"a"}`, "unconfirmed"},
 		{success + "\n" + failed + "\n" + success, "storage_full"},
+		{success + "\n" + strings.Replace(failed, "storage_full", "erase_identity_unconfirmed", 1), "erase_identity_unconfirmed"},
 		{failed + "\n" + `{"msg":"starting sync"}` + "\n" + success, "complete"},
 		{success + "\n" + `{"msg":"copy checkpoint","transfer_id":"b","checkpoint":"copy_started"}`, "unconfirmed"},
 		{success + "\n" + `{"msg":"copy checkpoint","transfer_id":"b","checkpoint":"finished","result":2,"state":"complete"}`, "unknown_failure"},
@@ -134,7 +148,7 @@ func TestAnalyzeActualExport(t *testing.T) {
 }
 
 func TestBoundedOfflineInput(t *testing.T) {
-	for _, raw := range []string{"", "{}", `{"state":"error","ſtate":"empty"}`, `{"state":"error","STATE":"complete"}`, `{"logs":null}`, `{"logs":{},"state":"error"}`, `{"state":"complete"}{}`, `{"state":"error","pid":"private-sentinel"}`, strings.Repeat("x", maxInput+1), strings.Repeat("[", 17) + strings.Repeat("]", 17)} {
+	for _, raw := range []string{"", "{}", `{"state":"error","ſtate":"empty"}`, `{"state":"error","STATE":"complete"}`, `{"state":"complete","saved_copy":{"erase_attempted":true,"erase_completed":true,"controller_data_retained":null}}`, `{"logs":null}`, `{"logs":{},"state":"error"}`, `{"state":"complete"}{}`, `{"state":"error","pid":"private-sentinel"}`, strings.Repeat("x", maxInput+1), strings.Repeat("[", 17) + strings.Repeat("]", 17)} {
 		if _, err := Analyze(strings.NewReader(raw)); err == nil || strings.Contains(err.Error(), sensitive) {
 			t.Fatal("invalid input accepted or disclosed")
 		}

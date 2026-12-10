@@ -2,8 +2,8 @@
 
 **Revised proposal · 10 December 2026 · Keep Go for the appliance**
 
-The independent review changes the order of work. First resolve the Go
-reliability questions below and measure the same image on the Zero W and
+The independent review changes the order of work. First verify the Go
+fixes below and measure the same image on the Zero W and
 Zero 2 W. Try the smallest targeted Go improvement. Only consider Rust
 if a reproducible problem remains and there is a credible reason that
 changing the implementation language could solve it. **No Rust work is
@@ -11,21 +11,18 @@ scheduled.** The architecture below is a conditional design.
 
 ## Before using Go as the reference
 
-These observations concern the current working tree. The two temporary
-regression probes used isolated files on Linux. They demonstrate software
-behaviour only. None of these issues has been fixed by this proposal.
+The review identified three reliability defects in the Go candidate. The
+branch now includes fixes and permanent software regressions. Run the same
+cases on the exact image before treating it as a field-test reference.
 
-| Finding and evidence | Proposed acceptance test or decision |
+| Original finding | Current Go behaviour and remaining checks |
 | --- | --- |
-| **Unknown controller ID.** The existing [fake-controller test](../internal/sync/transfer_test.go) passes with an oversized UID, identity `unknown` and one opted-in erase command. | Preserve collection. Propose withholding automatic erase unless a fresh valid UID matches the original. Test unavailable, changed and matching identities. This changes current policy and still cannot detect every same-length content change. |
-| **Contradictory evidence.** With completion true and attempted false, a temporary test of [Recordings](../internal/web/templates.go) and [Library](../internal/storage/library.go) produced “FC erased” and “Outcome unknown” for the same saved copy. | Give all views one evidence rule. Test conflicting flags, duplicate keys and older manifests. Missing or contradictory proof must never imply confirmed erase. Keep readable originals available for investigation. |
-| **Stale completion.** A temporary test ran the [collector CLI](../cmd/logfalcon/main.go) with a rejected config after a prior success. The shared status reader returned the same completed transfer. | Test a new connection through the normal service path. A rejected start must be distinguishable from the prior result without disturbing a live collector. Confirm the dashboard and LED on hardware. |
+| **Unknown controller ID.** Automatic erase could proceed after a failed UID read. | [Fake-controller tests](../internal/sync/transfer_test.go) require a fresh, valid, matching UID for automatic erase. Collection remains available without an ID. A matching ID and length cannot rule out same-length data changes. |
+| **Contradictory evidence.** Recordings could report “FC erased” while Library showed “Outcome unknown”. | [Cross-view tests](../internal/web/outcome_test.go) cover conflicting flags, duplicate keys and older manifests. Ambiguous evidence cannot confirm erasure. Readable originals remain available. |
+| **Stale completion.** A configuration error could leave the previous successful transfer visible. | [Collector CLI tests](../cmd/logfalcon/startup_test.go) cover invalid configuration after completion and during a live transfer. Verify the dashboard and LED on hardware. Custom status paths need a [trusted startup path](ARCHITECTURE.md). |
 | **Dry run and cleanup.** The documented dry run prevents controller erase. Separately enabled low-space cleanup can still delete Pi copies. A star does not protect a file. | Decide whether to change the flag or add a separate evaluation mode. Specify cleanup eligibility for uncertain outcomes and how older editors preserve future note fields. Disable both destructive options for baseline work regardless of the flag. |
 
-Capture current behaviour and desired outcomes separately. Keep the cases
-as permanent regressions when the fixes are implemented. Resolve the first
-three items before treating an image as a field-test reference. Avoid a
-general refactor while doing this work.
+The dry-run and cleanup policy remains open.
 
 ## What would justify a rewrite?
 
@@ -130,7 +127,7 @@ PartialCopy → VerifiedCopy → PublishedCopy
 Only the storage layer can construct a published copy, after exact length,
 a matching reread, durable file and manifest publication. An erase request
 also needs explicit opt-in, a live lock, healthy status, unchanged saved
-evidence, a fresh matching controller ID under the proposed policy,
+evidence, a fresh matching controller ID,
 matching flash capacity and used size, controller readiness,
 and a run outside dry-run mode. Record the attempt before dispatch.
 A lost reply leaves an uncertain outcome even if the saved copy is sound.

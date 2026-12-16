@@ -1,13 +1,16 @@
 package storage
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -259,15 +262,46 @@ func TestCleanupNotNeeded(t *testing.T) {
 	}
 }
 
-func TestCleanupOnlyRemovesPublishedRecordings(t *testing.T) {
-	root := t.TempDir()
+func makeCleanupFixture(t *testing.T) (root, controller string, data []byte, save func(name string) string) {
+	t.Helper()
+	root = t.TempDir()
 	info := testFCInfo()
 	dir, err := MakeSessionDir(root, info)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := []byte("saved recording")
+	controller = filepath.Dir(dir)
+	data = bytes.Repeat([]byte{42}, 8192)
 	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	save = func(name string) string {
+		t.Helper()
+		dir := filepath.Join(controller, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, RawFlashFilename), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteManifest(root, dir, info, hash, int64(len(data)), false, false, nil); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	return root, controller, data, save
+}
+
+func TestCleanupOnlyRemovesPublishedRecordings(t *testing.T) {
+	root, controller, data, save := makeCleanupFixture(t)
+	old := save("2024-06-01_100000")
+	newer := save("2024-06-02_100000")
+	truncated := save("2024-05-01_100000")
+	unexpected := save("2024-05-02_100000")
+	busy := save("2024-05-03_100000")
+	downloading := save("2024-05-04_100000")
+	linked := save("2024-05-05_100000")
+	sparse := save("2024-05-06_100000")
+	partial := filepath.Join(controller, "2024-05-07_100000")
+	unrelated := filepath.Join(root, "photos", "holiday")
 	write := func(dir, name string, b []byte) {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -277,30 +311,102 @@ func TestCleanupOnlyRemovesPublishedRecordings(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	legacy := filepath.Join(filepath.Dir(dir), "2024-06-01_100000")
-	truncated := filepath.Join(filepath.Dir(dir), "2024-06-02_100000")
-	partial := filepath.Join(filepath.Dir(dir), "2024-06-03_100000")
-	unrelated := filepath.Join(root, "photos", "holiday")
 	write(unrelated, "original.jpg", data)
 	write(partial, RawFlashFilename+".partial", data)
-	for _, saved := range []string{dir, legacy, truncated} {
-		write(saved, RawFlashFilename, data)
-		if err := WriteManifest(root, saved, info, hash, int64(len(data)), false, false, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
 	write(truncated, RawFlashFilename, data[:1])
-	deleted, err := CleanupOldestSessions(root, math.MaxInt64)
+	write(unexpected, "keep.txt", data)
+	if err := os.Link(filepath.Join(linked, RawFlashFilename), filepath.Join(root, "keep.bbl")); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := os.OpenFile(filepath.Join(sparse, RawFlashFilename), os.O_TRUNC|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deleted) != 2 || filepath.Join(root, deleted[0]) != legacy || filepath.Join(root, deleted[1]) != dir {
-		t.Fatalf("expected only the two completed recordings, oldest first; removed %v", deleted)
+	if err := empty.Truncate(int64(len(data))); err != nil {
+		t.Fatal(err)
 	}
-	for _, file := range []string{filepath.Join(unrelated, "original.jpg"), filepath.Join(partial, RawFlashFilename+".partial"), filepath.Join(truncated, RawFlashFilename)} {
+	if err := empty.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Open(busy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	log, err := OpenSessionFile(root, filepath.ToSlash(filepath.Join(filepath.Base(controller), filepath.Base(downloading))), RawFlashFilename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = log.Close() }()
+
+	if deleted, err := CleanupOldestSessions(root, math.MaxInt64); err != nil || len(deleted) != 0 {
+		t.Fatalf("impossible reserve removed recordings: %v, %v", deleted, err)
+	}
+	available := func(string) (int64, error) {
+		var free int64
+		for _, dir := range []string{old, newer, truncated, unexpected, busy, downloading, linked, sparse} {
+			if _, err := os.Stat(dir); os.IsNotExist(err) {
+				free += int64(len(data))
+			}
+		}
+		return free, nil
+	}
+	if deleted, err := cleanupOldestSessions(root, 2*int64(len(data))+1, available); err != nil || len(deleted) != 0 {
+		t.Fatalf("ineligible sessions counted toward reclaimable space: %v, %v", deleted, err)
+	}
+	deleted, err := cleanupOldestSessions(root, int64(len(data))+1, available)
+	if err != nil || len(deleted) != 2 || filepath.Join(root, deleted[0]) != old || filepath.Join(root, deleted[1]) != newer {
+		t.Fatalf("expected only two eligible recordings, oldest first: removed %v, %v", deleted, err)
+	}
+	for _, file := range []string{
+		filepath.Join(unrelated, "original.jpg"),
+		filepath.Join(partial, RawFlashFilename+".partial"),
+		filepath.Join(truncated, RawFlashFilename),
+		filepath.Join(unexpected, "keep.txt"),
+		filepath.Join(busy, RawFlashFilename),
+		filepath.Join(downloading, RawFlashFilename),
+		filepath.Join(linked, RawFlashFilename),
+		filepath.Join(sparse, RawFlashFilename),
+	} {
 		if _, err := os.Stat(file); err != nil {
 			t.Fatalf("cleanup lost %s: %v", file, err)
 		}
+	}
+}
+
+func TestCleanupStopsWhenSpaceCannotBeVerified(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		freeFailure int
+		wantDeleted int
+	}{
+		{"initial read fails", 1, 0},
+		{"preflight recheck fails", 2, 0},
+		{"post-deletion check fails", 3, 1},
+		{"deletion does not make space available", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _, data, save := makeCleanupFixture(t)
+			save("2024-06-01_100000")
+			newer := save("2024-06-02_100000")
+			calls := 0
+			deleted, err := cleanupOldestSessions(root, int64(len(data))+1, func(string) (int64, error) {
+				calls++
+				if calls == tc.freeFailure {
+					return 0, errors.New("injected free-space check failure")
+				}
+				return 0, nil
+			})
+			if err == nil || len(deleted) != tc.wantDeleted {
+				t.Fatalf("deleted %v, error %v, free-space reads %d", deleted, err, calls)
+			}
+			if _, err := os.Stat(filepath.Join(newer, RawFlashFilename)); err != nil {
+				t.Fatalf("cleanup lost a recording after a failed free-space check: %v", err)
+			}
+		})
 	}
 }
 

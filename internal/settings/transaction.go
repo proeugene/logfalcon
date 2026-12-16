@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/proeugene/logfalcon/internal/config"
+	"github.com/proeugene/logfalcon/internal/jsoncheck"
 )
 
 type Values struct {
@@ -40,6 +42,22 @@ type backup struct {
 	Exists bool
 }
 type journal struct{ Hostapd, Config, Hash backup }
+
+// The journal writer always includes both fields. A missing Exists flag
+// must never become permission to remove a file. Data is null only for
+// absent files, while an existing empty file is encoded as an empty string.
+func (b *backup) UnmarshalJSON(data []byte) error {
+	var entry struct {
+		Exists *bool
+		Data   json.RawMessage
+	}
+	if json.Unmarshal(data, &entry) != nil || entry.Exists == nil || len(entry.Data) == 0 ||
+		(*entry.Exists && entry.Data[0] != '"') || (!*entry.Exists && !bytes.Equal(entry.Data, []byte("null"))) {
+		return errors.New("invalid settings backup")
+	}
+	b.Exists = *entry.Exists
+	return json.Unmarshal(entry.Data, &b.Data)
+}
 
 func (m Manager) path(name string) string { return filepath.Join(filepath.Dir(m.Config), name) }
 func (m Manager) write(path string, data []byte) error {
@@ -112,9 +130,21 @@ func snapshot(path string) (backup, error) {
 		return backup{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return backup{}, fmt.Errorf("configuration must be a regular file")
+		return backup{}, fmt.Errorf("settings file must be a regular file: %s", path)
 	}
-	b, err := root.ReadFile(name)
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return backup{}, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return backup{}, err
+	}
+	if !os.SameFile(info, opened) {
+		return backup{}, fmt.Errorf("settings file changed while opening: %s", path)
+	}
+	b, err := io.ReadAll(f)
 	return backup{Data: b, Exists: err == nil}, err
 }
 
@@ -155,21 +185,25 @@ func (m Manager) locked(fn func() error) error {
 func (m Manager) Recover() error { return m.locked(func() error { return nil }) }
 
 func (m Manager) recover() error {
-	b, err := os.ReadFile(m.path("settings-undo.json"))
-	if errors.Is(err, os.ErrNotExist) {
+	saved, err := snapshot(m.path("settings-undo.json"))
+	if err != nil {
+		return fmt.Errorf("read settings recovery journal: %w", err)
+	}
+	if !saved.Exists {
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	var j journal
-	if err = json.Unmarshal(b, &j); err != nil {
+	b := saved.Data
+	// Validate the entire transaction before the first restore. Apply requires
+	// an existing configuration pair. Only the prior boot marker may be absent.
+	var j struct{ Hostapd, Config, Hash *backup }
+	if !jsoncheck.Unique(b) || json.Unmarshal(b, &j) != nil || j.Hostapd == nil || !j.Hostapd.Exists ||
+		j.Config == nil || !j.Config.Exists || j.Hash == nil {
 		return fmt.Errorf("settings recovery journal invalid")
 	}
 	for _, item := range []struct {
 		path string
 		old  backup
-	}{{m.Hostapd, j.Hostapd}, {m.Config, j.Config}, {m.path("boot-applied.sha256"), j.Hash}} {
+	}{{m.Hostapd, *j.Hostapd}, {m.Config, *j.Config}, {m.path("boot-applied.sha256"), *j.Hash}} {
 		if item.old.Exists {
 			err = m.write(item.path, item.old.Data)
 		} else {
@@ -296,9 +330,15 @@ func (m Manager) ApplyBoot(path string) error {
 		}
 		sum := sha256.Sum256(b)
 		hash := hex.EncodeToString(sum[:])
-		old, _ := os.ReadFile(m.path("boot-applied.sha256"))
-		if strings.TrimSpace(string(old)) == hash {
+		old, err := snapshot(m.path("boot-applied.sha256"))
+		if err != nil {
+			return fmt.Errorf("read applied boot marker: %w", err)
+		}
+		if strings.TrimSpace(string(old.Data)) == hash {
 			return m.ensureBootActive()
+		}
+		if m.Restart == nil {
+			return fmt.Errorf("boot settings require a confirmed hotspot restart")
 		}
 		// Preserve browser changes made after a legacy boot input. The old
 		// marker did not prove restart success, so confirm it before migration.
@@ -306,12 +346,16 @@ func (m Manager) ApplyBoot(path string) error {
 		if legacy == "" {
 			legacy = "/var/lib/logfalcon/config-applied-hash"
 		}
-		previous, _ := os.ReadFile(legacy)
-		if strings.TrimSpace(string(previous)) == hash {
-			if m.Restart != nil {
-				if err := m.Restart(); err != nil {
-					return err
-				}
+		previous, err := snapshot(legacy)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read legacy boot marker: %w", err)
+		}
+		if strings.TrimSpace(string(previous.Data)) == hash {
+			if _, err := config.Load(m.Config); err != nil {
+				return err
+			}
+			if err := m.Restart(); err != nil {
+				return err
 			}
 			return m.write(m.path("boot-applied.sha256"), []byte(hash))
 		}

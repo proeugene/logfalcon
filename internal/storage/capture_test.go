@@ -206,7 +206,7 @@ func TestCompareCaptureRequiresAnExactPrefixAndCorroboratedHeader(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := CompareCapture(ref, int64(len(tc.data)), captureDigest(tc.data), prefix(tc.data), tc.headers, tc.limited)
-			if c.Outcome != tc.want || c.ReferenceSessionID != ref.SessionID || c.ReferenceBytes != ref.Bytes || c.IndexLimited != tc.limited {
+			if c.Outcome != tc.want || c.ReferenceSessionID != ref.SessionID || c.ReferenceBytes != ref.Bytes || c.ReferenceSHA256 != ref.SHA256 || c.IndexLimited != tc.limited {
 				t.Fatalf("comparison = %#v, want %s", c, tc.want)
 			}
 			if c.IsNewHeader(newHeader) != (tc.want == CaptureAppended) || c.IsNewHeader(RecordingHeader{Offset: start}) ||
@@ -218,5 +218,31 @@ func TestCompareCaptureRequiresAnExactPrefixAndCorroboratedHeader(t *testing.T) 
 	first := CompareCapture(nil, int64(len(old)), captureDigest(old), "", nil, false)
 	if first.Outcome != CaptureUnavailable || first.ReferenceSessionID != "" {
 		t.Fatalf("unexpected first comparison: %#v", first)
+	}
+}
+
+func TestDeletionProtectsUnrecognizedContent(t *testing.T) {
+	for _, name := range []string{"raw_flash.bbl.partial", "unrelated", ManifestFilename, RawFlashFilename, "pilot-notes.json"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			id := makeCaptureSession(t, root, captureUID, "evidence")
+			path := filepath.Join(root, id, name)
+			if name == "pilot-notes.json" {
+				if err := os.Symlink(ManifestFilename, path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(path, []byte("bad"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := DeleteSession(root, id); err != ErrUnpublishedSession {
+				t.Fatalf("delete: %v", err)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, id, RawFlashFilename)); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

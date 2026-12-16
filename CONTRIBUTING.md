@@ -24,7 +24,7 @@ make build
 make build-pi
 make build-pi2
 GOOS=linux GOARCH=amd64 go build -o bin/logfalcon-amd64 ./cmd/logfalcon
-shellcheck install.sh scripts/install.sh system/config-apply.sh system/wifi-init.sh
+shellcheck install.sh scripts/install.sh scripts/check-image-size.sh scripts/stage-image.sh system/config-apply.sh system/wifi-init.sh pi-gen/build.sh pi-gen/cache.sh
 ```
 
 Run `gofmt` on changed Go files. The linter uses its default configuration. Update
@@ -59,6 +59,12 @@ binary builds without the long OS-image build. Outputs are in
 build identity and `build.log`. Each run has a new folder and temporary Docker
 work volume; existing images and source changes are preserved. Tool-image layers
 are cached. Temporary work/container resources are removed on exit.
+
+Before uploading an image, CI checks the original checksum record and workflow
+commit. Release tags also require the matching version and a clean build tree.
+The image artifact includes the renamed image, package inventory, build identity,
+source-file hashes and image checksums. The release job verifies those checksums
+again before collecting assets. Local build logs stay outside the artifact.
 
 The local builder and both image workflows use the same OS cache policy:
 `main` and release tags (`v*`) build the OS from scratch; every other named

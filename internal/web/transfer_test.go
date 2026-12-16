@@ -20,7 +20,7 @@ func TestCompletedPanelIdentifiesExactSavedRecording(t *testing.T) {
 		{"erased", "Controller flash erased.", false, true, true},
 		{"unknown", "Controller retention is unconfirmed.", false, false, false},
 		{"erase-unconfirmed", "Controller erasure is unconfirmed.", false, true, false},
-		{"contradictory", "Controller erasure is unconfirmed.", true, true, true},
+		{"contradictory", "Controller outcome unknown.", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := lfSync.Status{State: "complete", Progress: 100, SavedCopy: &lfSync.SavedCopy{
@@ -28,6 +28,9 @@ func TestCompletedPanelIdentifiesExactSavedRecording(t *testing.T) {
 				ControllerDataRetained: tc.retained, EraseAttempted: tc.attempted, EraseCompleted: tc.erased,
 			}}
 			page := RenderIndex(IndexParams{Status: status})
+			if !strings.Contains(page, explorerAttrs(explorerURL(id))) {
+				t.Fatal("missing viewer handover")
+			}
 			if !strings.Contains(page, `href="/download/`+id+`/raw_flash.bbl">Download saved .bbl</a>`) {
 				t.Fatal("completion action does not identify the exact saved recording")
 			}
@@ -42,7 +45,7 @@ func TestFailedCopyUsesStableReasonWithoutClaimingCompletion(t *testing.T) {
 	for code, want := range transferNextActions {
 		status := lfSync.Status{State: "error", ReasonCode: code, SavedCopy: &lfSync.SavedCopy{SessionID: "fc/session", Bytes: 1024}}
 		p := presentTransfer(status)
-		if p.Body != want || p.Tone == "complete" || p.Step == 4 || strings.HasPrefix(p.ActionHref, "/download/") {
+		if p.ExplorerHref != "" || p.Body != want || p.Tone == "complete" || p.Step == 4 || strings.HasPrefix(p.ActionHref, "/download/") {
 			t.Fatalf("%s hides uncertainty or lacks the next action: %+v", code, p)
 		}
 	}
@@ -70,7 +73,7 @@ func TestOlderCompletionDoesNotGuessSavedRecording(t *testing.T) {
 func TestPilotDownloadsExactCopyFromCompletionPanel(t *testing.T) {
 	s, _, id := annotationFixture(t)
 	view := presentTransfer(lfSync.Status{State: "complete", SavedCopy: &lfSync.SavedCopy{SessionID: id, Bytes: 3}})
-	if !strings.Contains(view.Body, "3 B saved") || !strings.Contains(RenderSessions(s.getSessions()), "3 B · .BBL") {
+	if !strings.Contains(view.Body, "3 B saved") || !strings.Contains(RenderSessions(s.getSessions(lfSync.ReadStatus(s.config.StatusPath))), "3 B · .BBL") {
 		t.Fatal("a short non-empty recording is shown as zero bytes")
 	}
 	response := httptest.NewRecorder()

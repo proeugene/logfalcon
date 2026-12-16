@@ -30,6 +30,7 @@ type StreamWriter struct {
 	bytesWritten   int64
 	lastSyncOffset int64
 	closed         bool
+	verified       os.FileInfo
 	headers        headerParser
 }
 
@@ -180,6 +181,7 @@ func (w *StreamWriter) SHA256Hex() string {
 // against the in-memory hash computed during writing.
 // Returns (match, fileHash, err).
 func (w *StreamWriter) VerifyAgainstFile() (bool, string, error) {
+	w.verified = nil
 	var f *os.File
 	var err error
 	if w.root != nil {
@@ -197,7 +199,11 @@ func (w *StreamWriter) VerifyAgainstFile() (bool, string, error) {
 		return false, "", fmt.Errorf("read for verify: %w", err)
 	}
 	fileHash := hex.EncodeToString(h.Sum(nil))
-	return fileHash == w.SHA256Hex(), fileHash, nil
+	if fileHash != w.SHA256Hex() {
+		return false, fileHash, nil
+	}
+	w.verified, err = f.Stat()
+	return err == nil, fileHash, err
 }
 
 // NewSessionWriter pins the validated session handle for writing and publication.
@@ -229,4 +235,34 @@ func (w *StreamWriter) Release() {
 	if w.root != nil {
 		_ = w.root.Close()
 	}
+}
+
+// CheckPublished compares the visible session with the file reread during
+// verification. The collector still holds the directory lock. Metadata checks
+// catch replacement and truncation without a second full SD-card reread.
+func (w *StreamWriter) CheckPublished(storagePath, dir string, info *FCInfo) error {
+	session, err := openSessionPath(storagePath, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = session.Close() }()
+	var m checkedManifest
+	if err := readCaptureJSON(session, ManifestFilename, 1<<20, &m); err != nil {
+		return err
+	}
+	if m.Version != 1 || m.FC.Variant != info.Variant || m.FC.UID != info.UID ||
+		m.FC.BlackboxDevice != info.BlackboxDevice || uint32(m.FC.FlashTotalBytes) != info.FlashTotalBytes ||
+		m.File != (ManifestFile{Name: RawFlashFilename, Bytes: w.bytesWritten, SHA256: w.SHA256Hex()}) ||
+		m.EraseAttempted || m.EraseCompleted || m.ControllerDataRetained {
+		return fmt.Errorf("published manifest no longer matches the verified copy")
+	}
+	st, err := session.Lstat(RawFlashFilename)
+	if err != nil {
+		return err
+	}
+	if w.verified == nil || !st.Mode().IsRegular() || !os.SameFile(st, w.verified) ||
+		st.Size() != w.bytesWritten || !st.ModTime().Equal(w.verified.ModTime()) {
+		return fmt.Errorf("published log no longer matches the verified copy")
+	}
+	return nil
 }

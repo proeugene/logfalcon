@@ -5,9 +5,10 @@ KEYBOARD_KEYMAP=gb
 KEYBOARD_LAYOUT="English (UK)"
 TIMEZONE_DEFAULT=Europe/London
 FIRST_USER_NAME=pi
-FIRST_USER_PASS=logfalcon
+# Leave the pi-gen account locked until Bookworm processes userconf.txt.
+FIRST_USER_PASS=""
 LOCALE_DEFAULT=en_GB.UTF-8
-ENABLE_SSH=1
+ENABLE_SSH=0
 DEPLOY_COMPRESSION=none
 
 # Skip stages 3-5 (desktop, etc.) — we only want Lite

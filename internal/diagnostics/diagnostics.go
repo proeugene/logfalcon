@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,9 +141,17 @@ var secretLine = regexp.MustCompile(`(?i)(password|passphrase|wpa_psk|psk|csrf_t
 
 func Redact(s string, secrets ...string) string {
 	for _, secret := range secrets {
-		if len(secret) >= 4 {
-			s = strings.ReplaceAll(s, secret, "[REDACTED]")
+		if len(secret) < 4 {
+			continue
 		}
+		// Structured journal messages can escape quotes, backslashes and HTML.
+		quoted := strconv.Quote(secret)
+		htmlSafe, _ := json.Marshal(secret)
+		s = strings.NewReplacer(
+			string(htmlSafe[1:len(htmlSafe)-1]), "[REDACTED]",
+			quoted[1:len(quoted)-1], "[REDACTED]",
+			secret, "[REDACTED]",
+		).Replace(s)
 	}
 	return secretLine.ReplaceAllString(s, "${1}${2}[REDACTED]")
 }
@@ -192,7 +201,7 @@ func Export(o Options) error {
 	for _, path := range []string{"/etc/logfalcon/hostapd.conf", "/etc/hostapd/hostapd.conf"} {
 		if b, err := os.ReadFile(path); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
-				if value, ok := strings.CutPrefix(line, "wpa_passphrase="); ok {
+				if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\r"), "wpa_passphrase="); ok {
 					secrets = append(secrets, value)
 				}
 			}
@@ -208,8 +217,8 @@ func Export(o Options) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		b, err := journal(ctx, args...)
-		if len(b) > 256*1024 {
-			b = b[len(b)-256*1024:]
+		if len(b) > maxJournalSection || bytes.HasPrefix(b, []byte(journalTruncated)) {
+			b = journalTail(b, maxJournalSection)
 			snap.Warnings = append(snap.Warnings, section+": truncated to 256 KiB.")
 		}
 		if err != nil {
@@ -247,6 +256,22 @@ func Export(o Options) error {
 	return nil
 }
 
+const maxJournalSection = 256 << 10
+const journalTruncated = "[journal section truncated]\n"
+
+// A clipped line may lack the field name that tells Redact it contains a secret.
+func journalTail(b []byte, limit int) []byte {
+	start := len(b) - limit
+	if start <= 0 {
+		return b
+	}
+	if b[start-1] == '\n' {
+		return b[start:]
+	}
+	_, tail, _ := bytes.Cut(b[start:], []byte("\n"))
+	return tail
+}
+
 type boundedOutput struct {
 	buf       bytes.Buffer // Keep io.Copy on Write, which enforces the capture limit.
 	truncated bool
@@ -254,12 +279,12 @@ type boundedOutput struct {
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	if len(p) > 256*1024 {
+	if start := len(p) - maxJournalSection; start > 0 {
 		b.buf.Reset()
-		p = p[len(p)-256*1024:]
 		b.truncated = true
+		p = p[start:]
 	}
-	if extra := b.buf.Len() + len(p) - 256*1024; extra > 0 {
+	if extra := b.buf.Len() + len(p) - maxJournalSection; extra > 0 {
 		b.buf.Next(extra)
 		b.truncated = true
 	}
@@ -284,7 +309,8 @@ func readJournal(ctx context.Context, args ...string) ([]byte, error) {
 		}
 	}
 	if out.truncated {
-		return append([]byte("[journal section truncated]\n"), out.buf.Bytes()...), err
+		tail := journalTail(out.buf.Bytes(), maxJournalSection-len(journalTruncated))
+		return append([]byte(journalTruncated), tail...), err
 	}
 	return out.buf.Bytes(), err
 }

@@ -99,3 +99,23 @@ func TestDownloadStandardRanges(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletePreservesUnpublishedEvidence(t *testing.T) {
+	s, root := newTestServer(t)
+	dir := filepath.Join(root, "fc_test", "interrupted")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(dir, "raw_flash.bbl.partial")
+	if err := os.WriteFile(f, []byte("retained"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("DELETE", "/sessions/fc_test/interrupted", nil)
+	r.Header.Set("X-CSRF-Token", s.csrfToken)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	b, err := os.ReadFile(f)
+	if w.Code != 409 || err != nil || string(b) != "retained" {
+		t.Fatalf("delete HTTP %d, partial=%q, read=%v", w.Code, b, err)
+	}
+}

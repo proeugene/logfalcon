@@ -22,7 +22,7 @@ apt-get autoremove -y --purge
 # ---- 2. Clean apt package download cache ------------------------------------
 # NOTE: Do NOT remove /var/lib/apt/lists — the export-image stage that pi-gen
 # runs after all custom stages needs those lists to locate and install packages
-# (e.g. userconf-pi). The lists are tiny and compress well inside the final .xz.
+# (e.g. userconf-pi). The builder drops the indexes at final export.
 apt-get clean
 
 # Preserve /usr/share/doc, including package copyright and licence notices.

@@ -15,7 +15,10 @@ to activate boot-only integration changes. After reboot, the worker clears that
 reminder only when the boot ID changed and the installed application's version,
 commit and readiness pass its health check. A dropped connection or successful
 upload is not proof of installation. Reload an old cached form after a
-restart/CSRF rejection.
+restart/CSRF rejection. Finish the confirmed reboot before uploading another
+update. A queued request cannot replace an outstanding reboot reminder. If
+the previous version queued an installation without a package digest, upload
+the package and review it again.
 
 Packages use the installed application/OS ABI: arm6 for a 32-bit image, including
 a Zero 2 W running that image; arm64 for a 64-bit OS; amd64 for Linux AMD64.
@@ -33,6 +36,14 @@ SHA-256 hashes. An Ed25519 signature authenticates the manifest. Bundled hashes
 alone are not trust. Unexpected paths/files, duplicate ZIP entries, symlinks,
 invalid keys and incomplete payloads are rejected without activation.
 
+The web process takes the upload lock before parsing the form, checks its CSRF
+token before staging file bytes and streams one upload directly to the inbox.
+Review and installation refer to the SHA-256 of the complete archive. A
+different package from the same commit needs a new review. The worker compares
+the queued digest with the exact in-memory snapshot it verifies and installs.
+This protects against stale approvals. The Ed25519 signature remains the
+source of package authenticity.
+
 The web process remains bbsyncer. It writes only the bounded inbox; root-owned
 public keys live in /usr/share/logfalcon/update-keys. A fixed systemd path/service
 runs /opt/logfalcon/updater --update-worker as a separately constrained process.
@@ -43,7 +54,12 @@ Release-owned integration scripts are installed only after signature verificatio
 Activation holds the existing cross-process transfer/shutdown lock. A queued update waits while a copy owns that lock; lock contention never overwrites a recovery journal. The durable
 root-owned state and previous asset copies live under
 /var/lib/logfalcon-update/state. Previous assets are backed up before publishing
-the activation journal. Each replacement is fsynced and atomically renamed.
+the activation journal. New journals include a SHA-256 covering the ordered
+destinations, prior presence and backup contents. Recovery checks the entire
+inventory before restoring files. A legacy journal lacks that digest, so its
+required files, historical policy layout and backup indexes must be unambiguous.
+Missing or conflicting evidence leaves recovery pending for inspection.
+Each replacement is fsynced and atomically renamed.
 The old recovery executable is retained until the new web application is healthy.
 A restart reads pending activation state and restores previous assets before
 accepting another update; copies reject pending recovery. Health confirmation is
@@ -159,7 +175,10 @@ It is not a power-cut-safe migration of arbitrary legacy installations.
 3. Preserve a copy of /etc/logfalcon, the boot config and logs. Stop active use;
    unplug the controller. Run the verified binary's --version and
    --check-upgrade-config. The source installer repeats config validation and
-   takes the transfer lock before system changes.
+   takes the transfer lock and, where present, the upload lock through installation.
+   It refuses a pending update, reboot confirmation or settings recovery.
+   On older cards it repairs ownership of the application directory and
+   disables the obsolete firstboot service so it cannot rewrite hotspot settings.
 4. Run sudo bash install.sh from that verified release directory, then reboot.
    It preserves existing names/passwords/country/debug/application config; it
    creates no identity.pending marker for an upgrade. Do not use a script or
@@ -171,6 +190,25 @@ The HTTPS release installer follows the same preflight/preservation rules and
 verifies downloaded assets against release checksums before machine changes.
 For first trust, pin the independently verified source/bootstrap route above.
 Both installers reject missing Go executables instead of guessing a Python migration.
+
+## Release and field trust
+
+Fresh images and installers from this checkout provision release keys only.
+The default package tool uses the release keys in `update-keys/`. The explicit
+`-profile field` option selects `update-keys/field/` for field package creation,
+verification and rotation. Each profile has its own optional rotation.json.
+The signer, delegated IDs and packaged key filenames must belong to one profile.
+The new remote installer rejects older asset lists containing field keys.
+Use matching, reviewed release assets throughout.
+
+**Existing cards retain their installed roots.** Upgrades add keys and do not
+revoke a previously trusted field signer. This includes cards that receive a
+release package over Wi-Fi. The installers warn on existing field keys.
+For release-only trust, preserve recordings, notes and configuration, provision
+a fresh, verified release card and check the installed public-key fingerprints.
+Keep the original card available for recovery. Do not copy its old trust store.
+A field-only card cannot authenticate a release-only package without an
+independently trusted provisioning step.
 
 ## Maintainer signing setup
 

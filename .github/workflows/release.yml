@@ -103,7 +103,7 @@ jobs:
           UPDATE_SIGNING_KEY_ID: ${{ vars.UPDATE_SIGNING_KEY_ID }}
         run: |
           test -n "$UPDATE_SIGNING_SEED" || { echo "::error::UPDATE_SIGNING_SEED is required"; exit 1; }
-          test -n "$UPDATE_SIGNING_KEY_ID" || { echo "::error::UPDATE_SIGNING_KEY_ID is required"; exit 1; }
+          [[ "$UPDATE_SIGNING_KEY_ID" == release-* ]] || { echo "::error::A release signing key ID is required"; exit 1; }
           go run ./cmd/update-package -binary logfalcon-${{ matrix.suffix }} -version "$GITHUB_REF_NAME" -commit "$GITHUB_SHA" -arch ${{ matrix.suffix }} -key-id "$UPDATE_SIGNING_KEY_ID" -out "logfalcon-$GITHUB_REF_NAME-${{ matrix.suffix }}.lfu"
           go run ./cmd/update-package -verify "logfalcon-$GITHUB_REF_NAME-${{ matrix.suffix }}.lfu" -arch ${{ matrix.suffix }}
 
@@ -181,25 +181,17 @@ jobs:
           if [[ "$FORCE_CLEAN" == true ]]; then args+=(--clean); fi
           bash pi-gen/build.sh "${args[@]}"
 
-      - name: Name release image
+      - name: Stage inspected image and provenance
         env:
           BUILT_IMAGE: ${{ steps.image.outputs.image_path }}
-        run: |
-          PUBLISHED_IMAGE="logfalcon-${GITHUB_REF_NAME//\//-}-arm6.img.xz"
-          IMAGE_PATH="${BUILT_IMAGE%/*}/$PUBLISHED_IMAGE"
-          mv "$BUILT_IMAGE" "$IMAGE_PATH"
-          # Retain a valid checksum record after renaming the image.
-          cd "${IMAGE_PATH%/*}"
-          sha256sum "$PUBLISHED_IMAGE" ./*.info build-info.txt source-files.sha256 > checksums.txt
-          sha256sum --check checksums.txt
-          echo "IMAGE_PATH=$IMAGE_PATH" >> "$GITHUB_ENV"
+        run: bash scripts/stage-image.sh "$BUILT_IMAGE" "$RUNNER_TEMP/image-artifact"
 
       - name: Upload image artifact
         if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: logfalcon-image
-          path: ${{ env.IMAGE_PATH }}
+          path: ${{ runner.temp }}/image-artifact/
           if-no-files-found: error
           retention-days: 7
 
@@ -228,11 +220,12 @@ jobs:
 
       - name: Collect release assets
         run: |
+          (cd artifacts/logfalcon-image && sha256sum --check --strict logfalcon-image-checksums.txt)
           mkdir -p release-assets
           find artifacts -type f -name 'logfalcon-*' -exec cp {} release-assets/ \;
           cp system/*.service system/*.path system/*.timer system/*.sh system/*.rules system/journald.conf release-assets/
-          test -n "$(find update-keys -name '*.pub' -print -quit)" || { echo '::error::No trusted update public keys'; exit 1; }
-          for key in update-keys/*.pub; do cp "$key" "release-assets/update-key-$(basename "$key")"; done
+          test -n "$(find update-keys -maxdepth 1 -type f -name 'release-*.pub' -print -quit)" || { echo '::error::No trusted update public keys'; exit 1; }
+          for key in update-keys/release-*.pub; do cp "$key" "release-assets/update-key-$(basename "$key")"; done
           (cd release-assets && printf '%s\n' update-key-*.pub > update-keys.txt)
           cp config/logfalcon.toml release-assets/logfalcon-default.toml
           cp boot/logfalcon-config.txt release-assets/logfalcon-boot-config.txt
@@ -246,6 +239,7 @@ jobs:
         run: |
           cd release-assets
           sha256sum -- * > checksums.txt
+          sha256sum --check --strict checksums.txt
           cd ..
           cat release-assets/checksums.txt
 

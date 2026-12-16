@@ -45,7 +45,7 @@ func TestPilotAnnotationsRoundTripAndEvidencePreserved(t *testing.T) {
 	}
 	s2 := NewServer(root, s.config)
 	w = httptest.NewRecorder()
-	s2.ServeHTTP(w, httptest.NewRequest("GET", recordingURL(id), nil))
+	s2.ServeHTTP(w, httptest.NewRequest("GET", "http://localhost"+recordingURL(id), nil))
 	body := w.Body.String()
 	if w.Code != 200 || !strings.Contains(body, "New props &lt;test&gt;") || strings.Contains(body, "<script>alert(1)</script>") {
 		t.Fatal("reopened annotations not safely rendered")

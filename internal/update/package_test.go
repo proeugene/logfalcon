@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -172,7 +173,10 @@ func installerFixture(t *testing.T) Installer {
 	write(filepath.Join(root, "opt/logfalcon/logfalcon"), []byte("previous binary"))
 	write(filepath.Join(root, "opt/logfalcon/updater"), []byte("previous helper"))
 	write(filepath.Join(i.Inbox, "package.lfu"), b)
-	write(filepath.Join(i.Inbox, "request"), []byte("install"))
+	digest := sha256.Sum256(b)
+	if err := Queue(i.Inbox, hex.EncodeToString(digest[:])); err != nil {
+		t.Fatal(err)
+	}
 	return i
 }
 func TestInstallAndRollback(t *testing.T) {
@@ -204,10 +208,11 @@ func TestInstallAndRollback(t *testing.T) {
 			}
 			if failure == "interruption" {
 				// Simulate process loss after the new executable was published.
-				old := []byte("previous binary")
-				_ = replace(filepath.Join(i.StateDir, "previous-0"), old, 0600)
-				_ = replace(i.dest("/opt/logfalcon/logfalcon"), []byte("broken"), 0755)
-				if err := i.save(State{Phase: "activating", Files: []string{"/opt/logfalcon/logfalcon"}}); err != nil {
+				state := legacyInventory(t, i, false)
+				if err := replace(i.dest("/opt/logfalcon/logfalcon"), []byte("broken"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := i.save(state); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -368,5 +373,26 @@ func TestBusyRecoveryNeverOverwritesJournal(t *testing.T) {
 	saved := ReadState(i.StateDir)
 	if saved.Phase != "activating" || len(saved.Files) != 1 {
 		t.Fatal("busy retry destroyed recovery journal")
+	}
+}
+
+func TestUpdateTrustSeparation(t *testing.T) {
+	for _, profile := range []string{"field", "release"} {
+		other := "field"
+		if profile == other {
+			other = "release"
+		}
+		m := Manifest{KeyID: profile + "-new", Certificates: []Certificate{{ID: profile + "-new", SignedBy: profile + "-old"}}}
+		files := map[string][]byte{"keys/" + m.KeyID + ".pub": nil}
+		if err := validateKeyProfile(m, files); err != nil {
+			t.Fatal(err)
+		}
+		if err := validateKeyProfile(m, map[string][]byte{"keys/" + other + "-test.pub": nil}); err == nil {
+			t.Fatal("foreign key accepted")
+		}
+		m.Certificates[0].SignedBy = other + "-old"
+		if err := validateKeyProfile(m, files); err == nil {
+			t.Fatal("cross-profile delegation accepted")
+		}
 	}
 }

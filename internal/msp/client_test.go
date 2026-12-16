@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -84,6 +85,44 @@ func TestGetUID(t *testing.T) {
 	expected := "0102030405060708090a0b0c"
 	if hexStr != expected {
 		t.Fatalf("expected %s, got %s", expected, hexStr)
+	}
+}
+
+func TestGetUIDRejectsUnsetIdentity(t *testing.T) {
+	for _, fill := range []byte{0, 0xff} {
+		c, _ := newTestClient(makeV1Response(MSPUID, bytes.Repeat([]byte{fill}, 12)))
+		if uid, err := c.GetUID(); uid != "" || err == nil {
+			t.Errorf("accepted unset UID filled with %02x", fill)
+		}
+	}
+}
+
+func TestGetUIDIgnoresBufferedReplies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stale := makeV1Response(MSPUID, bytes.Repeat([]byte{7}, 12))
+		// The previous read included both a complete and a partial UID reply.
+		data := makeV1Response(MSPAPIVersion, []byte{0, 1, 46})
+		data = append(data, stale...)
+		c, port := newTestClient(append(data, stale[:8]...))
+		if _, _, err := c.GetAPIVersion(); err != nil {
+			t.Fatal(err)
+		}
+		port.readBuf.Write(stale[8:])
+		if uid, err := c.GetUID(); uid != "" || err == nil {
+			t.Fatal("accepted a buffered UID without a fresh reply")
+		}
+	})
+}
+
+func TestGetUIDRejectsWrongPayloadLength(t *testing.T) {
+	for _, length := range []int{0, 11, 13, 9 * 1024} {
+		payload := bytes.Repeat([]byte{7}, length)
+		response := EncodeV2(MSPUID, payload)
+		response[2] = '>'
+		client, _ := newTestClient(response)
+		if uid, err := client.GetUID(); uid != "" || err == nil {
+			t.Errorf("accepted a %d-byte UID payload", length)
+		}
 	}
 }
 
@@ -242,4 +281,50 @@ func TestDebugDoesNotLogPayload(t *testing.T) {
 	if bytes.Contains(out.Bytes(), []byte("secret-payload-sentinel")) || !bytes.Contains(out.Bytes(), []byte("MSP request")) {
 		t.Fatal("protocol debug did not restrict itself to metadata")
 	}
+}
+
+func TestDeadlineBlocksEraseAndPendingReply(t *testing.T) {
+	client, port := newTestClient(nil)
+	client.pending[MSPDataflashSummary] = &Frame{Code: MSPDataflashSummary}
+	client.SetDeadline(time.Now().Add(-time.Second))
+	if client.EraseFlash() == nil || port.writeBuf.Len() != 0 {
+		t.Fatal("expired client dispatched erase")
+	}
+	if _, err := client.Receive(MSPDataflashSummary); err == nil {
+		t.Fatal("expired client accepted pending reply")
+	}
+}
+
+type lateTail struct {
+	*mockSerial
+	first []byte
+}
+
+func (s *lateTail) Read(buf []byte) (int, error) {
+	if len(s.first) == 0 {
+		return s.mockSerial.Read(buf)
+	}
+	if len(s.first) == 1 {
+		time.Sleep(2 * time.Second)
+		n := copy(buf, s.first)
+		s.first = nil
+		return n, nil
+	}
+	n := copy(buf, s.first[:len(s.first)-1])
+	s.first = s.first[n:]
+	return n, nil
+}
+
+func TestLateChecksumDoesNotConsumeRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, port := newTestClient(makeV1Response(MSPAPIVersion, []byte{0, 1, 46}))
+		s := &lateTail{mockSerial: port, first: makeV1Response(MSPAPIVersion, []byte{0, 1, 45})}
+		client := NewClient(s, time.Second)
+		if _, _, err := client.GetAPIVersion(); err == nil {
+			t.Fatal("late response accepted")
+		}
+		if _, minor, err := client.GetAPIVersion(); err != nil || minor != 46 {
+			t.Fatalf("retry lost: minor=%d err=%v", minor, err)
+		}
+	})
 }

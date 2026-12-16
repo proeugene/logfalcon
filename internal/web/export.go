@@ -14,7 +14,14 @@ import (
 	"github.com/proeugene/logfalcon/internal/storage"
 )
 
-const maxExportRecordings = 100
+const (
+	maxExportRecordings = 100
+	// Enough for 100 library-sized manifests, independent of log size.
+	maxExportManifestBytes = 16 << 20
+)
+
+// Each export can pin 100 log handles plus metadata until its client finishes.
+var activeExport = make(chan struct{}, 1)
 
 type exportEntry struct {
 	name string
@@ -39,6 +46,15 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		fail(400, "Select between 1 and 100 recordings.")
 		return
 	}
+	select {
+	case activeExport <- struct{}{}:
+		defer func() { <-activeExport }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		fail(http.StatusServiceUnavailable, "Another recording ZIP is being prepared or downloaded. Try again shortly.")
+		return
+	}
+	manifestBudget := maxExportManifestBytes
 	entries := []exportEntry{}
 	defer func() {
 		for _, e := range entries {
@@ -49,8 +65,11 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}()
 	seen, controllers := map[string]bool{}, map[string]bool{}
 	// Open and validate every selected recording before starting the response.
-	// Held file handles remain readable if cleanup removes a session meanwhile.
+	// Open log handles keep automatic cleanup from counting these sessions.
 	for _, id := range ids {
+		if r.Context().Err() != nil {
+			return
+		}
 		if seen[id] {
 			continue
 		}
@@ -65,6 +84,11 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 		var m storage.Manifest
 		if err != nil || len(data) > 1<<20 || json.Unmarshal(data, &m) != nil || m.File.Bytes < 0 {
 			fail(409, "A selected manifest is unreadable. No ZIP was created.")
+			return
+		}
+		manifestBudget -= len(data)
+		if manifestBudget < 0 {
+			fail(http.StatusRequestEntityTooLarge, "Selected manifests are too large. Download fewer recordings at a time.")
 			return
 		}
 		f, err := storage.OpenSessionFile(s.storagePath, id, storage.RawFlashFilename)

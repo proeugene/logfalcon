@@ -104,6 +104,32 @@ func Keys(dir string) (map[string]ed25519.PublicKey, error) {
 	}
 	return keys, nil
 }
+
+// Keep rotation chains and packaged keys in the signer's namespace. Legacy
+// installations with both roots continue to trust both until explicitly migrated.
+func validateKeyProfile(m Manifest, files map[string][]byte) error {
+	profile := func(id string) string {
+		for _, prefix := range []string{"release-", "field-"} {
+			if strings.HasPrefix(id, prefix) {
+				return prefix
+			}
+		}
+		return ""
+	}
+	p := profile(m.KeyID)
+	for _, c := range m.Certificates {
+		if profile(c.ID) != p || profile(c.SignedBy) != p {
+			return errors.New("cross-profile rotation certificate")
+		}
+	}
+	for name := range files {
+		if id, ok := strings.CutPrefix(name, "keys/"); ok && profile(strings.TrimSuffix(id, ".pub")) != p {
+			return errors.New("cross-profile update key")
+		}
+	}
+	return nil
+}
+
 func Verify(r io.ReaderAt, size int64, keys map[string]ed25519.PublicKey, arch, current string) (*Package, error) {
 	if size <= 0 || size > MaxUpload {
 		return nil, errors.New("update file exceeds upload limit")
@@ -151,6 +177,9 @@ func Verify(r io.ReaderAt, size int64, keys map[string]ed25519.PublicKey, arch, 
 	}
 	if err := d.Decode(new(any)); err != io.EOF {
 		return nil, errors.New("trailing manifest data")
+	}
+	if err := validateKeyProfile(m, files); err != nil {
+		return nil, err
 	}
 	trusted := map[string]ed25519.PublicKey{}
 	for id, k := range keys {
@@ -300,6 +329,9 @@ func Newer(target, current string) bool {
 	return ap == "" && bp != ""
 }
 func Build(path string, m Manifest, files map[string][]byte, key ed25519.PrivateKey) error {
+	if err := validateKeyProfile(m, files); err != nil {
+		return err
+	}
 	m.Files = map[string]File{}
 	for name, b := range files {
 		if !Allowed(name) {

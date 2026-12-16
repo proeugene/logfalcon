@@ -74,3 +74,21 @@ func TestAnnotationsRejectUnsafePathsAndCorruptFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestNotesRespectDeletionLock(t *testing.T) {
+	path := t.TempDir()
+	id := makeCaptureSession(t, path, captureUID, "test")
+	root, err := SessionRoot(path, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	lock, err := lockSessionDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := SaveRecordingAnnotation(path, id, RecordingAnnotation{Title: "race"}); err != ErrSessionBusy {
+		t.Fatalf("expected lock conflict, got %v", err)
+	}
+}

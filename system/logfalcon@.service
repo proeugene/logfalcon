@@ -31,7 +31,8 @@ SyslogIdentifier=logfalcon
 # MemoryMax=350M: hard ceiling — OOM-kill the unit if exceeded
 MemoryHigh=300M
 MemoryMax=350M
-TimeoutStartSec=630
+# Up to 2h through publication, 10m for opt-in erase and 1m to exit.
+TimeoutStartSec=131min
 TimeoutStopSec=10
 
 # Hardening

@@ -5,7 +5,9 @@
 [Unit]
 Description=LogFalcon Web Server
 Documentation=https://github.com/proeugene/logfalcon
-After=logfalcon-config-apply.service network.target hostapd.service logfalcon-runtime.service
+# The HTTP listener binds 0.0.0.0. Do not wait for unrelated interfaces.
+# Configuration (including Wi-Fi recovery) and runtime setup remain mandatory.
+After=logfalcon-config-apply.service hostapd.service logfalcon-runtime.service
 Requires=logfalcon-runtime.service logfalcon-config-apply.service
 
 [Service]

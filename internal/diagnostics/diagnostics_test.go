@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -235,5 +236,80 @@ func TestExportFailurePreservesPrevious(t *testing.T) {
 	after, _ := os.ReadFile(path)
 	if string(before) != string(after) {
 		t.Fatal("previous snapshot lost")
+	}
+}
+
+func TestRedactKnownPasswordInJSON(t *testing.T) {
+	secret := "test\"pass\\word<&>"
+	var out bytes.Buffer
+	logger := newLogger(&out, false, "test", "abc")
+	logger.Info("message has " + secret)
+	escapedBySlog := strconv.Quote(secret)
+	escapedByJSON, err := json.Marshal(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{secret, out.String(), string(escapedByJSON)} {
+		got := Redact(input, secret)
+		for _, encoding := range []string{secret, escapedBySlog[1 : len(escapedBySlog)-1], string(escapedByJSON[1 : len(escapedByJSON)-1])} {
+			if strings.Contains(got, encoding) {
+				t.Fatal("redaction retained the known credential")
+			}
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Fatal("redaction dropped the replacement marker")
+		}
+	}
+}
+
+func TestExportDropsPartialJournalLine(t *testing.T) {
+	// The byte limit lands inside a line that would be redacted if retained
+	// in full. Only the following complete record may reach the export.
+	const limit = 256 * 1024
+	const fragment = "confidential-fragment"
+	data := "password=historical-" + fragment + "\n" + strings.Repeat("x", limit-len(fragment)-1)
+	o := Options{BootDir: t.TempDir(), StateDir: t.TempDir(), Journal: func(context.Context, ...string) ([]byte, error) {
+		return []byte(data), nil
+	}}
+	if err := Export(o); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(o.BootDir, "LOGFALCON-DIAGNOSTICS", "latest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s Snapshot
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(s.Logs["services_boot_0"], fragment) {
+		t.Fatal("export retained the tail of a clipped credential line")
+	}
+	if s.Logs["services_boot_0"] != strings.Repeat("x", limit-len(fragment)-1) {
+		t.Fatal("export lost the complete trailing journal record")
+	}
+}
+
+func TestReadJournalDropsPartialLeadingRecord(t *testing.T) {
+	dir := t.TempDir()
+	const fragment = "old-password-fragment-for-boundary-test"
+	tail := strings.Repeat("x", maxJournalSection-len(fragment)-1)
+	data := "password=historical-" + fragment + "\n" + tail
+	path := filepath.Join(dir, "journal.log")
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LOGFALCON_TEST_JOURNAL", path)
+	t.Setenv("PATH", dir)
+	script := "#!/bin/sh\nexec /bin/cat \"$LOGFALCON_TEST_JOURNAL\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "journalctl"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readJournal(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != journalTruncated+tail {
+		t.Fatal("bounded journal capture did not retain exactly the complete trailing record")
 	}
 }

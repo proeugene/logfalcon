@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"github.com/proeugene/logfalcon/internal/update"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -86,16 +88,22 @@ func TestOfflineUploadReviewAndQueue(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		req := httptest.NewRequest("POST", "/software", &body)
+		req := httptest.NewRequest("POST", "http://log.falcon/software", &body)
 		req.Header.Set("Content-Type", writer.FormDataContentType())
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, req)
 		return w
 	}
 	w := httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "/software", nil))
+	s.ServeHTTP(w, httptest.NewRequest("GET", "http://log.falcon/software", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "v0.4.6") || !strings.Contains(w.Body.String(), "arm6") {
 		t.Fatal("software page lacks installed identity")
+	}
+	if w = post(nil, []byte("missing token")); w.Code != 403 {
+		t.Fatal("missing upload token not rejected", w.Code)
+	}
+	if w = post(map[string]string{"csrf_token": s.csrfToken, "commit": strings.Repeat("a", 257)}, nil); w.Code != 400 {
+		t.Fatal("oversized form metadata accepted", w.Code)
 	}
 	if w = post(map[string]string{"csrf_token": "old"}, content); w.Code != 403 || !strings.Contains(w.Body.String(), "Reload") {
 		t.Fatal("stale upload token not rejected")
@@ -112,11 +120,35 @@ func TestOfflineUploadReviewAndQueue(t *testing.T) {
 	if w = post(map[string]string{"csrf_token": s.csrfToken, "install": "1", "commit": "wrong"}, nil); w.Code != 409 {
 		t.Fatal("changed review accepted")
 	}
-	if w = post(map[string]string{"csrf_token": s.csrfToken, "install": "1", "commit": m.Commit}, nil); w.Code != 303 {
+	sum := sha256.Sum256(content)
+	digest := hex.EncodeToString(sum[:])
+	fields := map[string]string{"csrf_token": s.csrfToken, "install": "1", "commit": m.Commit, "sha256": digest}
+	// A second valid package can share version, commit, ABI and signing key.
+	files["system/logfalcon-web.service"] = []byte("different signed asset")
+	if err := update.Build(path, m, files, key); err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w = post(map[string]string{"csrf_token": s.csrfToken}, other); w.Code != 200 {
+		t.Fatal("second signed package rejected", w.Code)
+	}
+	if w = post(fields, nil); w.Code != 409 {
+		t.Fatal("stale approval queued different package", w.Code)
+	}
+	if w = post(map[string]string{"csrf_token": s.csrfToken}, content); w.Code != 200 || !strings.Contains(w.Body.String(), `name="sha256" value="`+digest+`"`) {
+		t.Fatal("review does not identify full package")
+	}
+	if w = post(fields, nil); w.Code != 303 {
 		t.Fatalf("queue %d %s", w.Code, w.Body.String())
 	}
+	if req, err := os.ReadFile(filepath.Join(s.updateInbox, "request")); err != nil || string(req) != digest {
+		t.Fatal("queue lost reviewed digest", err)
+	}
 	w = httptest.NewRecorder()
-	s.ServeHTTP(w, httptest.NewRequest("GET", "/software/status", nil))
+	s.ServeHTTP(w, httptest.NewRequest("GET", "http://log.falcon/software/status", nil))
 	var state update.State
 	if err = json.Unmarshal(w.Body.Bytes(), &state); err != nil || state.Phase != "queued" {
 		t.Fatalf("queued update misreported: %s", w.Body.String())
@@ -133,5 +165,48 @@ func TestOfflineUploadReviewAndQueue(t *testing.T) {
 		if _, err = os.Stat(filepath.Join(s.updateInbox, name)); err != nil {
 			t.Fatal("cleanup removed queued package")
 		}
+	}
+}
+
+func TestBusyUpdateDoesNotReadRequest(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.updateInbox = t.TempDir()
+	f, err := os.Create(filepath.Join(s.updateInbox, "upload.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.NewReader("--boundary\r\n")
+	req := httptest.NewRequest("POST", "http://log.falcon/software", body)
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=boundary")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 409 || body.Len() != int(req.ContentLength) {
+		t.Fatalf("busy upload read request or failed to return conflict: %d", w.Code)
+	}
+}
+
+func TestUpdateWaitingForRebootRejectsNewUpload(t *testing.T) {
+	s, _ := newTestServer(t)
+	s.updateInbox, s.updateStateDir = t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(s.updateStateDir, "status.json"), []byte(`{"Phase":"success","RebootRequired":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("POST", "http://log.falcon/software", nil))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "Restart the appliance") {
+		t.Fatalf("unexpected status %d", w.Code)
+	}
+	if err := os.WriteFile(filepath.Join(s.updateInbox, "request"), []byte("stale"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "http://log.falcon/software/status", nil))
+	var state update.State
+	if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || !state.RebootRequired || state.Phase != "success" {
+		t.Fatalf("reminder hidden: %v %+v", err, state)
 	}
 }

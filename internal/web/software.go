@@ -1,6 +1,8 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
@@ -13,31 +15,17 @@ import (
 
 func (s *Server) handleSoftware(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.sendHTML(w, r, 200, RenderSoftware(s.Version, s.BuildCommit, s.updateABI, s.csrfToken, "", "", ""))
+	s.sendHTML(w, r, 200, RenderSoftware(s.Version, s.BuildCommit, s.updateABI, s.csrfToken, "", "", "", ""))
 }
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	state := update.ReadState(s.updateStateDir)
-	if _, err := os.Stat(filepath.Join(s.updateInbox, "request")); err == nil && state.Message != "Update state unreadable; inspect diagnostics." {
+	if _, err := os.Stat(filepath.Join(s.updateInbox, "request")); err == nil && !state.RebootRequired && state.Message != "Update state unreadable; inspect diagnostics." {
 		state = update.State{Phase: "queued", Message: "Update queued. Keep the Pi powered and check back for the installation result."}
 	}
 	s.sendJSON(w, r, 200, state)
 }
 func (s *Server) handleSoftwarePost(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, update.MaxUpload+(1<<20))
-	if err := r.ParseMultipartForm(1 << 20); err != nil {
-		s.sendError(w, r, 400, "Invalid or oversized update upload.")
-		return
-	}
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
-	if r.FormValue("csrf_token") != s.csrfToken {
-		s.sendError(w, r, 403, "The appliance restarted or this page expired. Reload Software update and try again.")
-		return
-	}
 	lock, err := os.OpenFile(filepath.Join(s.updateInbox, "upload.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		s.sendError(w, r, 503, "Updater is not installed. Use the documented bootstrap.")
@@ -48,29 +36,74 @@ func (s *Server) handleSoftwarePost(w http.ResponseWriter, r *http.Request) {
 		s.sendError(w, r, 409, "Another upload is active.")
 		return
 	}
+	path := filepath.Join(s.updateInbox, "package.lfu")
+	if _, err = os.Lstat(filepath.Join(s.updateInbox, "request")); !os.IsNotExist(err) {
+		s.sendError(w, r, 409, "An installation is queued.")
+		return
+	}
 	state := update.ReadState(s.updateStateDir)
 	if state.Message == "Update state unreadable; inspect diagnostics." {
 		s.sendError(w, r, 503, "Update recovery state is unreadable. Administrator recovery is required.")
+		return
+	}
+	if state.RebootRequired {
+		s.sendError(w, r, http.StatusConflict, "Restart the appliance and wait for the installed update to be confirmed before uploading another package.")
 		return
 	}
 	if state.Phase == "activating" || state.Phase == "restarting" || state.Phase == "validating" {
 		s.sendError(w, r, 409, "An update is in progress.")
 		return
 	}
-	path := filepath.Join(s.updateInbox, "package.lfu")
-	if _, err = os.Stat(filepath.Join(s.updateInbox, "request")); !os.IsNotExist(err) {
-		s.sendError(w, r, 409, "An installation is queued.")
+	// Admit one request before parsing multipart headers or staging any bytes.
+	r.Body = http.MaxBytesReader(w, r.Body, update.MaxUpload+(1<<20))
+	reader, err := r.MultipartReader()
+	if err != nil {
+		s.sendError(w, r, 400, "Invalid update form.")
 		return
 	}
-	if r.FormValue("install") == "1" {
-		f, err := os.Open(path)
+	// The upload form sends the token before the file. Stream directly to the
+	// inbox, without a second temporary copy or unbounded text fields.
+	fields := map[string]string{}
+	var source io.Reader
+	for {
+		part, err := reader.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			s.sendError(w, r, 400, "Invalid update form.")
+			return
+		}
+		name := part.FormName()
+		if name == "package" && part.FileName() != "" && (len(fields) == 0 || (len(fields) == 1 && fields["csrf_token"] != "")) {
+			source = part
+			break
+		}
+		_, duplicate := fields[name]
+		if duplicate || part.FileName() != "" || (name != "csrf_token" && name != "install" && name != "commit" && name != "sha256") {
+			s.sendError(w, r, 400, "Unexpected update field.")
+			return
+		}
+		b, err := io.ReadAll(io.LimitReader(part, 257))
+		if err != nil || len(b) > 256 {
+			s.sendError(w, r, 400, "Invalid update field.")
+			return
+		}
+		fields[name] = string(b)
+	}
+	if fields["csrf_token"] == "" || fields["csrf_token"] != s.csrfToken {
+		s.sendError(w, r, 403, "The appliance restarted or this page expired. Reload Software update and try again.")
+		return
+	}
+	if fields["install"] == "1" {
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			s.sendError(w, r, 400, "Upload the update again.")
 			return
 		}
 		defer func() { _ = f.Close() }()
 		info, err := f.Stat()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() || info.Size() > update.MaxUpload {
 			s.sendError(w, r, 400, "Upload unreadable.")
 			return
 		}
@@ -84,32 +117,39 @@ func (s *Server) handleSoftwarePost(w http.ResponseWriter, r *http.Request) {
 			s.sendError(w, r, 400, err.Error())
 			return
 		}
-		if pkg.Manifest.Commit != r.FormValue("commit") {
+		hash := sha256.New()
+		n, err := io.Copy(hash, io.LimitReader(f, update.MaxUpload+1))
+		digest := hex.EncodeToString(hash.Sum(nil))
+		if err != nil || n != info.Size() || pkg.Manifest.Commit != fields["commit"] || digest != fields["sha256"] {
 			s.sendError(w, r, 409, "Upload changed. Review it again.")
 			return
 		}
-		if err = os.WriteFile(filepath.Join(s.updateInbox, "request"), []byte("install\n"), 0600); err != nil {
-			s.sendError(w, r, 500, "Could not queue update.")
+		if err = update.Queue(s.updateInbox, digest); err != nil {
+			s.sendError(w, r, 500, "Could not confirm the update request. Check update status before retrying.")
 			return
 		}
 		http.Redirect(w, r, "/software", http.StatusSeeOther)
 		return
 	}
-	source, _, err := r.FormFile("package")
-	if err != nil {
+	if source == nil {
 		s.sendError(w, r, 400, "Select an update file.")
 		return
 	}
-	defer func() { _ = source.Close() }()
+
 	f, err := os.CreateTemp(s.updateInbox, "upload-*")
 	if err != nil {
 		s.sendError(w, r, 500, "Could not stage upload.")
 		return
 	}
 	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
-	n, err := io.Copy(f, io.LimitReader(source, update.MaxUpload+1))
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(source, update.MaxUpload+1))
 	if err != nil || n > update.MaxUpload {
 		s.sendError(w, r, 400, "Update file exceeds the limit.")
+		return
+	}
+	if _, err = reader.NextRawPart(); err != io.EOF {
+		s.sendError(w, r, 400, "Invalid end of update upload.")
 		return
 	}
 	keys, err := update.Keys(s.updateKeyDir)
@@ -129,7 +169,7 @@ func (s *Server) handleSoftwarePost(w http.ResponseWriter, r *http.Request) {
 		s.sendError(w, r, 500, "Could not save upload.")
 		return
 	}
-	s.sendHTML(w, r, 200, RenderSoftware(s.Version, s.BuildCommit, s.updateABI, s.csrfToken, pkg.Manifest.Version, pkg.Manifest.Commit, pkg.Manifest.Architecture))
+	s.sendHTML(w, r, 200, RenderSoftware(s.Version, s.BuildCommit, s.updateABI, s.csrfToken, pkg.Manifest.Version, pkg.Manifest.Commit, pkg.Manifest.Architecture, hex.EncodeToString(hash.Sum(nil))))
 }
 
 // Startup runs after the previous web process has stopped. Only its private

@@ -50,7 +50,7 @@ jobs:
           sudo "$RUNNER_TEMP/logfalcon-update.test" -test.run '^TestWorkerAndServiceAccountShareLock$' -test.v
 
       - name: ShellCheck
-        run: shellcheck install.sh scripts/install.sh scripts/check-image-size.sh system/config-apply.sh system/wifi-init.sh pi-gen/build.sh pi-gen/cache.sh
+        run: shellcheck install.sh scripts/install.sh scripts/check-image-size.sh scripts/stage-image.sh system/config-apply.sh system/wifi-init.sh pi-gen/build.sh pi-gen/cache.sh
 
       - name: Print coverage
         run: go tool cover -func=cover.out | grep total
